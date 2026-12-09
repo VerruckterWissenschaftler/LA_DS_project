@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<sequence name="MVI_00001">
+  <sequence_attribute camera_state="unstable" sence_weather="sunny"/>
+  <ignored_region>
+    <box left="778.75" top="24.75" width="181.75" height="63.5"/>
+  </ignored_region>
+  <frame density="2" num="1">
+    <target_list>
+      <target id="1"><box left="100" top="200" width="40" height="30"/><attribute orientation="18.4" speed="6.8" trajectory_length="5" truncation_ratio="0" vehicle_type="car"/></target>
+      <target id="2"><box left="300" top="100" width="80" height="60"/><attribute orientation="10" speed="2" trajectory_length="3" truncation_ratio="0.1" vehicle_type="bus"/></target>
+    </target_list>
+  </frame>
+  <frame density="2" num="2">
+    <target_list>
+      <target id="1"><box left="102" top="201" width="40" height="30"/><attribute orientation="18.4" speed="6.8" trajectory_length="5" truncation_ratio="0" vehicle_type="car"/></target>
+      <target id="2"><box left="301" top="101" width="80" height="60"/><attribute orientation="10" speed="2" trajectory_length="3" truncation_ratio="0.1" vehicle_type="bus"/></target>
+    </target_list>
+  </frame>
+  <frame density="1" num="3">
+    <target_list>
+      <target id="1"><box left="104" top="202" width="41" height="30"/><attribute orientation="18.4" speed="6.8" trajectory_length="5" truncation_ratio="0" vehicle_type="car"/></target>
+    </target_list>
+  </frame>
+  <frame density="2" num="5">
+    <target_list>
+      <target id="1"><box left="108" top="204" width="42" height="31"/><attribute orientation="18.4" speed="6.8" trajectory_length="5" truncation_ratio="0" vehicle_type="car"/></target>
+      <target id="2"><box left="304" top="104" width="80" height="60"/><attribute orientation="10" speed="2" trajectory_length="3" truncation_ratio="0.1" vehicle_type="bus"/></target>
+    </target_list>
+  </frame>
+  <frame density="1" num="6">
+    <target_list>
+      <target id="1"><box left="110" top="205" width="42" height="31"/><attribute orientation="18.4" speed="6.8" trajectory_length="5" truncation_ratio="0" vehicle_type="car"/></target>
+    </target_list>
+  </frame>
+</sequence>
