@@ -148,10 +148,11 @@ def run_detrac_demo(target_id=4, sigma=5.0, qc=(50.0, 50.0), fps=DETRAC_FPS,
             cv2.rectangle(img, (int(px - sw / 2), int(py - sh / 2)),
                           (int(px + sw / 2), int(py + sh / 2)), (0, 0, 255), 1)   # predicted box
             label = f"frame {f}  green=true  red=predicted"
-            if f in gap:
-                label += "  (gap!)"
             cv2.putText(img, label, (10, 25),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            if f in gap:
+                cv2.putText(img, "gap", (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 8)
+                cv2.putText(img, "gap", (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 255), 3)
             cv2.imshow("DETRAC tracking", img)
             if cv2.waitKey(delay) & 0xFF == ord('q'):
                 break

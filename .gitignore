@@ -1,3 +1,12 @@
 .venv
 .python-version
 *\__pycache__
+outputs/*
+!outputs/kf_vs_qr/
+outputs/kf_vs_qr/*
+!outputs/kf_vs_qr/plots/
+outputs/kf_vs_qr/plots/*
+!outputs/kf_vs_qr/plots/average_iou_pixel_error.png
+!outputs/kf_vs_qr/gifs/
+outputs/kf_vs_qr/gifs/*
+!outputs/kf_vs_qr/gifs/*.gif
