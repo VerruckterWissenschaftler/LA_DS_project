@@ -1,14 +1,8 @@
-import array
-
-from scipy import linalg
-from scipy.sparse import coo_array, bmat, block_diag
-
+from scipy.sparse import coo_array, block_diag
+from scipy.linalg import solve_triangular
 import numpy as np
 
-# xk = Ak−1xk−1 + vk (=0) + noise
-# yk = Cxk
-
-sigma = 0.1
+sigma = 1
 
 F = np.array(
     [[0, 0, 1, 0],
@@ -24,7 +18,7 @@ C = np.array(
 
 R = sigma**2 * np.eye(4)
 
-Qc = np.diag([1, 1])
+Qc = np.diag([20, 20])
 
 P0 = sigma**2 * np.eye(4)
 
@@ -38,8 +32,7 @@ def construct_A(dt):
 def construct_H(dts):
     zeros = np.zeros([4, 4])
     n = len(dts) + 1
-    arrays_A = []
-    arrays_A.append(np.concatenate([I4] + [zeros] * (n - 1), axis=1))
+    arrays_A = [np.concatenate([I4] + [zeros] * (n - 1), axis=1)]
     for i, dt in enumerate(dts):
         a = [zeros] * max(0, i) + [-construct_A(dt)] + [I4] + [zeros] * (n - 2 - max(0, i))
         arrays_A.append(np.concatenate(a, axis=1))
@@ -48,15 +41,15 @@ def construct_H(dts):
     C_s = block_diag(arrays_C).toarray()
     return np.concatenate([A_s, C_s], axis = 0)
 
-def construct_W(dts):
-    arrays = [coo_array(P0)]
+def construct_W(dts, p0 = P0):
+    arrays = [coo_array(p0)]
     for dt in dts:
         arrays.append(coo_array(construct_Q(dt)))
     arrays = arrays + [coo_array(R)] * (len(dts) + 1)
     return block_diag(arrays).toarray()
 
-def construct_Q(dt):
-    q1, q2 = Qc[0, 0], Qc[1, 1]
+def construct_Q(dt, qc=Qc):
+    q1, q2 = qc[0, 0], qc[1, 1]
     return np.array(
     [[dt**3/3 * q1, 0, dt**2/2 * q1, 0],
      [0, dt**3/3 * q2, 0, dt**2/2 * q2],
@@ -70,55 +63,54 @@ def construct_z(x0_prior, y):
             parts.append(yk)
     return np.concatenate(parts)
 
-def solve(H, W, z):
+def solve_casually(H, W, z):
     Winv = np.linalg.inv(W)
     A = H.T @ Winv @ H
     b = H.T @ Winv @ z
     X = np.linalg.solve(A, b)
     return X
 
-def distribute_variables(X):
+def solve_cholesky(H, W, z):
+    Winv = np.linalg.inv(W)
+    b = H.T @ Winv @ z
+    L = np.linalg.cholesky(H.T @ Winv @ H)
+    Y = np.linalg.solve(L, b)
+    X = np.linalg.solve(L.T, Y)
+    return X
+
+def solve_QR(H, W, z):
+    Lw = np.linalg.cholesky(W)
+    G = solve_triangular(Lw, H, lower=True)
+    zw = solve_triangular(Lw, z, lower=True)
+    R = np.linalg.qr(G)[1]
+    b = G.T @ zw
+    Y = solve_triangular(R.T, b, lower=True)
+    X = solve_triangular(R, Y, lower=False)
+    return X
+
+def retrieve_results(X):
     posx = X[::4]
     posy = X[1::4]
     velx = X[2::4]
     vely = X[3::4]
     return posx, posy, velx, vely
 
-# dts = [0.5, 0.2, 0.3]
-# y = [
-#     np.array([ 0.10, -0.10, 0, 0]),  # frame 0
-#     np.array([ 0.40,  0.30, 0, 0]),  # frame 1
-#     np.array([ 0.80,  0.20, 0, 0]),  # frame 2
-#     np.array([ 1.10,  0.40, 0, 0]),  # frame 3
-# ]
-# y = np.array(y)
+def build_system(meas, dts):
+    """Full H, W, z for one channel. meas is (N, 2): one measured pair per frame.
+    Every frame gets a measurement row here; drop_measurements removes missing ones."""
+    n = len(meas)
+    y = np.column_stack([meas, np.zeros((n, 2))])
+    H = construct_H(dts)
+    W = construct_W(dts)
+    z = construct_z(y[0], y)
+    return H, W, z
 
-# 100-frame dataset: noisy samples of a smooth 2D path, with random time steps.
-# dts_100 has 99 entries (one per gap between consecutive frames).
-_rng = np.random.default_rng(0)
-N_FRAMES = 100
-dts_100 = _rng.uniform(0.1, 0.5, N_FRAMES - 1)
-t_100 = np.concatenate([[0.0], np.cumsum(dts_100)])
-_noise = _rng.normal(0.0, 0.01, size=(N_FRAMES, 2))
-y_100 = np.column_stack([
-    t_100 + _noise[:, 0],                 # x position
-    np.sin(t_100) + _noise[:, 1],         # y position
-    np.zeros(N_FRAMES),                   # x speed (not measured)
-    np.zeros(N_FRAMES),                   # y speed (not measured)
-])
-
-y = y_100
-dts = dts_100
-
-W = construct_W(dts)
-H = construct_H(dts)
-x0_prior = y[0]
-z = construct_z(x0_prior, y)
-x = solve(H, W, z)
-posx, posy, velx, vely = distribute_variables(x)
-
-import matplotlib.pyplot as plt
-
-plt.scatter(posx, posy)
-plt.scatter(y[:, 0], y[:, 1])
-plt.show()
+def drop_measurements(H, W, z, n_frames, dropped):
+    """Remove the measurement rows of the dropped frame indices from H, z and W."""
+    dyn_end = 4 * n_frames                      # prior + dynamics rows come first
+    rows = np.array([i for k in dropped for i in range(dyn_end + 4 * k, dyn_end + 4 * k + 4)],
+                    dtype=int)
+    H2 = np.delete(H, rows, axis=0)
+    z2 = np.delete(z, rows)
+    W2 = np.delete(np.delete(W, rows, axis=0), rows, axis=1)
+    return H2, W2, z2
