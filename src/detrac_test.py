@@ -1,17 +1,18 @@
-"""DETRAC single-object tracking: bbox measurements, solved with weighted least squares.
-Matrix construction and the solver live in la_utils."""
+"""DETRAC track loading and a small interactive block-Cholesky reconstruction demo."""
 
+import argparse
 import os
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from la_utils import build_system, drop_measurements, solve_casually, solve_cholesky, solve_QR
+from trajectory import solve_batch_block_cholesky
 
 # ---------------------------------------------------------------------------
-DETRAC_XML = r"D:\detrac\archive\DETRAC-Test-Annotations-XML\DETRAC-Test-Annotations-XML\MVI_39031.xml"
-DETRAC_IMG_DIR = r"D:\detrac\archive\DETRAC-Images\DETRAC-Images\MVI_39031"
+DETRAC_XML = Path(os.environ["DETRAC_XML"]) if "DETRAC_XML" in os.environ else None
+DETRAC_IMG_DIR = Path(os.environ["DETRAC_IMG_DIR"]) if "DETRAC_IMG_DIR" in os.environ else None
 DETRAC_FPS = 25          # UA-DETRAC is recorded at 25 fps
 PRIOR_VEL_SD = 50.0      # prior std of velocity (px/s); not measured, so kept loose
 
@@ -35,19 +36,23 @@ def load_target_track(xml_path, target_id):
 
 def solve_track(track, gap, sigma, qc, column, fps=DETRAC_FPS):
     """Solve one channel of the track: column slice(0, 2) for the centre,
-    slice(2, 4) for width and height. Frames missing from the XML or in `gap`
-    have their measurement rows dropped. Returns X (4 values per frame) and frame_nums."""
+    slice(2, 4) for width and height. Missing measurements are NaNs. Returns
+    X (4 values per frame) and frame_nums."""
     first, last = min(track), max(track)
     frame_nums = list(range(first, last + 1))
     n = len(frame_nums)
     dts = np.full(n - 1, 1.0 / fps)
-    meas = np.array([track[f][column] if f in track else (0.0, 0.0) for f in frame_nums],
-                    dtype=float)
-    dropped = [i for i, f in enumerate(frame_nums) if f not in track or f in gap]
-    H, W, z = build_system(meas, dts)
-    H, W, z = drop_measurements(H, W, z, n, dropped)
-    # X = solve_casually(H, W, z).reshape(-1, 4)
-    X = solve_QR(H, W, z).reshape(-1, 4)
+    meas = np.full((n, 2), np.nan)
+    for index, frame in enumerate(frame_nums):
+        if frame in track and frame not in gap:
+            meas[index] = track[frame][column]
+    X = solve_batch_block_cholesky(
+        meas,
+        dts,
+        measurement_std=sigma,
+        acceleration_spectral_density=np.diag(qc),
+        initial_velocity_std=PRIOR_VEL_SD,
+    )
     return X, frame_nums
 
 
@@ -99,6 +104,11 @@ def run_detrac_demo(target_id=4, sigma=5.0, qc=(50.0, 50.0), fps=DETRAC_FPS,
                     gap_len=15, gap_seed=0, size_sigma=5.0, size_qc=(50.0, 50.0),
                     xml_path=DETRAC_XML, img_dir=DETRAC_IMG_DIR, show=True, plot=True):
     """Track one object: solve the Kalman-style least squares, overlay on frames."""
+    if xml_path is None or img_dir is None:
+        raise ValueError(
+            "provide DETRAC_XML and DETRAC_IMG_DIR environment variables, "
+            "or pass --xml and --images"
+        )
     track = load_target_track(xml_path, target_id)
     gap = pick_gap(track, gap_len, gap_seed) if gap_len > 0 else set()
 
@@ -172,4 +182,17 @@ def run_detrac_demo(target_id=4, sigma=5.0, qc=(50.0, 50.0), fps=DETRAC_FPS,
 
 
 if __name__ == "__main__":
-    run_detrac_demo(gap_len=120, gap_seed=1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xml", type=Path, default=DETRAC_XML)
+    parser.add_argument("--images", type=Path, default=DETRAC_IMG_DIR)
+    parser.add_argument("--target", type=int, default=4)
+    parser.add_argument("--gap-length", type=int, default=120)
+    parser.add_argument("--gap-seed", type=int, default=1)
+    args = parser.parse_args()
+    run_detrac_demo(
+        target_id=args.target,
+        gap_len=args.gap_length,
+        gap_seed=args.gap_seed,
+        xml_path=args.xml,
+        img_dir=args.images,
+    )

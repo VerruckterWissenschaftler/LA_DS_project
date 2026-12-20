@@ -1,189 +1,558 @@
-"""Kalman filter vs QR least squares on DETRAC tracks with lost frames.
+"""Compare offline reconstruction methods on noisy, partially missing DETRAC tracks."""
 
-Lost frames come from la-code's dropout models (bboxrecon/dropout.py):
-  random  - i.i.d. Bernoulli dropouts with missing rate P_MISS
-  bursty  - Gilbert-Elliott bursts with the same rate and mean burst MEAN_BURST
-Both modes keep the first and last frame of each track (keep_endpoints=True).
-Each run: same sigma and Qc for both methods, per-run error and runtime to CSV,
-and an mp4 with the growing paths in pixel space
-(recorded = green, Kalman = blue, QR = red, red 'gap' label on lost frames).
-"""
+from __future__ import annotations
 
+import argparse
 import csv
 import importlib.util
-import os
-import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from time import perf_counter
+from types import ModuleType
 
 import cv2
 import numpy as np
+from numpy.typing import NDArray
 
-import detrac_test as d
-import la_utils as lu
+import detrac_test as detrac
 from kalman_filter import KalmanFilter
+from trajectory import (
+    rts_smoother,
+    solve_batch_block_cholesky,
+    solve_batch_dense_qr,
+)
 
-# la-code dropout models, loaded by path so the bboxrecon package __init__ is not run
-_DROPOUT_PATH = r"C:\Users\User\OneDrive\Desktop\LA\project\la-code\bboxrecon\dropout.py"
-_spec = importlib.util.spec_from_file_location("dropout", _DROPOUT_PATH)
-dropout = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(dropout)
+FloatArray = NDArray[np.float64]
+BoolArray = NDArray[np.bool_]
+Track = Mapping[int, tuple[float, float, float, float]]
 
-SIGMA = 5.0                       # measurement std (px), same for both methods
-QC = np.diag([50.0, 50.0])        # process noise, same for both methods
-P_MISS = 0.3                      # missing rate
-MEAN_BURST = 8.0                  # mean burst length (bursty mode)
-MODES = ["random", "bursty"]
-TARGETS = [4, 11, 7, 9, 10, 17, 16, 1, 2, 8]
-MIN_FRAMES = 300
-OUT = r"C:\Users\User\OneDrive\Desktop\LA\project\outputs\kf_vs_qr"
+METHODS: dict[str, Callable[..., FloatArray] | None] = {
+    "Block Cholesky": solve_batch_block_cholesky,
+    "Dense QR": solve_batch_dense_qr,
+    "RTS smoother": rts_smoother,
+    "Causal Kalman": None,
+}
+COLORS = {
+    "Ground truth": (0, 220, 0),
+    "Noisy detection": (255, 190, 0),
+    "Block Cholesky": (0, 0, 255),
+    "Dense QR": (255, 0, 0),
+    "RTS smoother": (255, 0, 255),
+    "Causal Kalman": (0, 220, 255),
+}
 
-BGR_RECORDED = (0, 255, 0)
-BGR_KF = (255, 0, 0)
-BGR_QR = (0, 0, 255)
+
+def _load_dropout_module() -> ModuleType:
+    source = Path(__file__).resolve().parents[1] / "la-code" / "bboxrecon" / "dropout.py"
+    spec = importlib.util.spec_from_file_location("project_dropout", source)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"could not load dropout models from {source}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def make_gap(track, mode, seed):
-    """Lost-frame set for one track, from la-code dropout. Returns (gap set, mask stats)."""
-    first, last = min(track), max(track)
-    T = last - first + 1
+def _track_arrays(track: Track) -> tuple[NDArray[np.int64], FloatArray, BoolArray]:
+    if not track:
+        raise ValueError("track must contain at least one annotated frame")
+    frames = np.arange(min(track), max(track) + 1, dtype=np.int64)
+    boxes = np.full((frames.size, 4), np.nan)
+    valid = np.zeros(frames.size, dtype=bool)
+    for index, frame in enumerate(frames):
+        if int(frame) in track:
+            boxes[index] = track[int(frame)]
+            valid[index] = True
+    if not valid[0]:
+        raise ValueError("the first frame must have an annotation to initialize the prior")
+    return frames, boxes, valid
+
+
+def _make_observations(
+    truth_boxes: FloatArray,
+    valid: BoolArray,
+    mode: str,
+    seed: int,
+    sigma: float,
+    missing_rate: float,
+    mean_burst: float,
+) -> tuple[FloatArray, BoolArray]:
+    dropout = _load_dropout_module()
     rng = np.random.default_rng(seed)
     if mode == "random":
-        mask = dropout.random_dropout(T, P_MISS, rng, keep_endpoints=True)
+        detection_mask = dropout.random_dropout(
+            len(truth_boxes), missing_rate, rng, keep_endpoints=True
+        )
+    elif mode == "bursty":
+        detection_mask = dropout.bursty_dropout(
+            len(truth_boxes),
+            missing_rate,
+            mean_burst,
+            rng,
+            keep_endpoints=True,
+        )
     else:
-        mask = dropout.bursty_dropout(T, P_MISS, MEAN_BURST, rng, keep_endpoints=True)
-    gap = {first + int(i) for i in np.flatnonzero(~mask)}
-    return gap, dropout.mask_stats(mask)
+        raise ValueError("mode must be 'random' or 'bursty'")
+
+    observed = valid & detection_mask
+    if not observed[0]:
+        raise ValueError("the first frame must be observed to initialize the prior")
+    noisy_boxes = np.full_like(truth_boxes, np.nan)
+    noise_rng = np.random.default_rng(seed + 1)
+    noisy_boxes[valid] = truth_boxes[valid] + noise_rng.normal(
+        0.0, sigma, size=(int(valid.sum()), 4)
+    )
+    noisy_boxes[valid, 2:] = np.maximum(noisy_boxes[valid, 2:], 1.0)
+    observations = noisy_boxes.copy()
+    observations[~observed] = np.nan
+    return observations, observed
 
 
-def build_W(dts, sigma, qc, n):
-    """Noise covariance for the full (un-dropped) system, using this run's sigma and qc."""
-    from scipy.linalg import block_diag
-    P0_ = np.diag([sigma**2, sigma**2, d.PRIOR_VEL_SD**2, d.PRIOR_VEL_SD**2])
-    blocks = [P0_] + [lu.construct_Q(dt, qc) for dt in dts] + [sigma**2 * lu.I4] * n
-    return block_diag(*blocks)
+def _estimate_channel(
+    observations: FloatArray,
+    time_steps: FloatArray,
+    method: str,
+    sigma: float,
+    process_density: float,
+    initial_velocity_std: float,
+) -> FloatArray:
+    if method == "Causal Kalman":
+        filter_ = KalmanFilter(
+            observations[0],
+            sigma=sigma,
+            qc=np.diag([process_density, process_density]),
+            prior_vel_sd=initial_velocity_std,
+        )
+        measurements = [
+            row if np.isfinite(row).all() else None for row in observations
+        ]
+        return filter_.run(measurements, time_steps)[0]
+
+    solver = METHODS[method]
+    if solver is None:
+        raise RuntimeError(f"no solver configured for {method}")
+    return solver(
+        observations,
+        time_steps,
+        measurement_std=(sigma, sigma),
+        acceleration_spectral_density=(process_density, process_density),
+        initial_velocity_std=initial_velocity_std,
+    )
 
 
-def qr_run(track, gap, column=slice(0, 2)):
-    first, last = min(track), max(track)
-    frames = list(range(first, last + 1))
-    n = len(frames)
-    dts = np.full(n - 1, 1.0 / d.DETRAC_FPS)
-    meas = np.array([track[f][column] if f in track else (0.0, 0.0) for f in frames], dtype=float)
-    y = np.column_stack([meas, np.zeros((n, 2))])
-    H = lu.construct_H(dts)
-    z = lu.construct_z(y[0], y)
-    W = build_W(dts, SIGMA, QC, n)
-    dropped = [i for i, f in enumerate(frames) if f not in track or f in gap]
-    H, W, z = lu.drop_measurements(H, W, z, n, dropped)
-    t0 = time.perf_counter()
-    X = lu.solve_QR(H, W, z).reshape(-1, 4)
-    return X, frames, time.perf_counter() - t0
-
-
-def kf_run(track, gap, column=slice(0, 2)):
-    first, last = min(track), max(track)
-    frames = list(range(first, last + 1))
-    meas = [track[f][column] if (f in track and f not in gap) else None for f in frames]
-    dts = np.full(len(frames) - 1, 1.0 / d.DETRAC_FPS)
-    kf = KalmanFilter(meas[0], sigma=SIGMA, qc=QC, prior_vel_sd=d.PRIOR_VEL_SD)
-    t0 = time.perf_counter()
-    S, _ = kf.run(meas, dts)
-    return S, time.perf_counter() - t0
-
-
-def errors(est_rows, frames, track):
-    """est_rows[k] is the estimate for frames[k]; compare its centre with the recorded centre."""
-    return np.array([np.linalg.norm(est_rows[k, :2] - np.asarray(track[f][:2]))
-                     for k, f in enumerate(frames)])
-
-
-def safe_mean(a):
-    return float(a.mean()) if a.size else float("nan")
-
-
-def safe_max(a):
-    return float(a.max()) if a.size else float("nan")
-
-
-def render(path, frames, track, gap, qr_xy, kf_xy, img_dir):
-    first_img = cv2.imread(os.path.join(img_dir, f"img{frames[0]:05d}.jpg"))
-    h, w = first_img.shape[:2]
-    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), d.DETRAC_FPS, (w, h))
-    rec, kf_t, qr_t = [], [], []
-    for i, f in enumerate(frames):
-        img = cv2.imread(os.path.join(img_dir, f"img{f:05d}.jpg"))
-        if img is None:
+def _estimate_boxes(
+    observed_boxes: FloatArray,
+    time_steps: FloatArray,
+    sigma: float,
+    process_density: float,
+    initial_velocity_std: float,
+    include_dense_qr: bool = True,
+) -> tuple[dict[str, FloatArray], dict[str, float]]:
+    center_observations = observed_boxes[:, :2]
+    size_observations = observed_boxes[:, 2:]
+    estimates: dict[str, FloatArray] = {}
+    runtimes: dict[str, float] = {}
+    for method in METHODS:
+        if method == "Dense QR" and not include_dense_qr:
             continue
-        if f in track and f not in gap:
-            rec.append(track[f][:2])
-        kf_t.append(kf_xy[i])
-        qr_t.append(qr_xy[i])
-        for pts, col in [(rec, BGR_RECORDED), (kf_t, BGR_KF), (qr_t, BGR_QR)]:
-            if len(pts) > 1:
-                cv2.polylines(img, [np.round(np.array(pts)).astype(np.int32)], False, col, 2)
-        markers = [([kf_xy[i]], BGR_KF), ([qr_xy[i]], BGR_QR)]
-        if f in track and f not in gap:
-            markers.append(([track[f][:2]], BGR_RECORDED))
-        for pts, col in markers:
-            for p in pts:
-                cv2.circle(img, (int(p[0]), int(p[1])), 5, col, -1)
-        label = f"frame {f}  green=recorded  blue=Kalman  red=QR"
-        cv2.putText(img, label, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        if f in gap:
-            cv2.putText(img, "gap", (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 8)
-            cv2.putText(img, "gap", (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 255), 3)
-        vw.write(img)
-    vw.release()
+        started = perf_counter()
+        center = _estimate_channel(
+            center_observations,
+            time_steps,
+            method,
+            sigma,
+            process_density,
+            initial_velocity_std,
+        )
+        size = _estimate_channel(
+            size_observations,
+            time_steps,
+            method,
+            sigma,
+            process_density,
+            initial_velocity_std,
+        )
+        runtimes[method] = (perf_counter() - started) * 1000.0
+        estimates[method] = np.column_stack((center[:, :2], size[:, :2]))
+    return estimates, runtimes
 
 
-def main():
-    os.makedirs(OUT, exist_ok=True)
-    rows = []
-    for tid in TARGETS:
-        track = d.load_target_track(d.DETRAC_XML, tid)
-        span = max(track) - min(track) + 1
-        if span < MIN_FRAMES:
-            raise ValueError(f"target {tid} spans only {span} frames")
-        for mi, mode in enumerate(MODES):
-            seed = 2 * tid + mi
-            gap, st = make_gap(track, mode, seed)
-            X_qr, frames, t_qr = qr_run(track, gap)
-            S_kf, t_kf = kf_run(track, gap)
+def _box_iou(first: FloatArray, second: FloatArray) -> float:
+    if first[2] <= 0 or first[3] <= 0 or second[2] <= 0 or second[3] <= 0:
+        return 0.0
+    first_x1, first_y1 = first[:2]
+    first_x2, first_y2 = first_x1 + first[2], first_y1 + first[3]
+    second_x1, second_y1 = second[:2]
+    second_x2, second_y2 = second_x1 + second[2], second_y1 + second[3]
+    intersection = max(0.0, min(first_x2, second_x2) - max(first_x1, second_x1))
+    intersection *= max(0.0, min(first_y2, second_y2) - max(first_y1, second_y1))
+    union = first[2] * first[3] + second[2] * second[3] - intersection
+    return float(intersection / union) if union > 0 else 0.0
 
-            gap_frames = [f for f in frames if f in gap and f in track]
-            meas_frames = [f for f in frames if f in track and f not in gap]
-            idx_g = [frames.index(f) for f in gap_frames]
-            idx_m = [frames.index(f) for f in meas_frames]
-            e_qr_g = errors(X_qr[idx_g], gap_frames, track)
-            e_kf_g = errors(S_kf[idx_g], gap_frames, track)
-            e_qr_m = errors(X_qr[idx_m], meas_frames, track)
-            e_kf_m = errors(S_kf[idx_m], meas_frames, track)
 
-            row = {
-                "target": tid, "mode": mode, "seed": seed, "frames": len(frames),
-                "missing_rate": round(st["missing_rate"], 3), "n_bursts": st["n_bursts"],
-                "mean_burst": round(st["mean_burst"], 2), "max_burst": st["max_burst"],
-                "n_gap_frames": len(gap_frames),
-                "qr_gap_mean": safe_mean(e_qr_g), "qr_gap_max": safe_max(e_qr_g),
-                "kf_gap_mean": safe_mean(e_kf_g), "kf_gap_max": safe_max(e_kf_g),
-                "qr_meas_mean": safe_mean(e_qr_m), "kf_meas_mean": safe_mean(e_kf_m),
-                "qr_time_ms": 1e3 * t_qr, "kf_time_ms": 1e3 * t_kf,
+def _metrics(
+    truth_boxes: FloatArray,
+    estimates: FloatArray,
+    valid: BoolArray,
+    observed: BoolArray,
+) -> dict[str, float | int]:
+    selectors = {
+        "all": valid,
+        "dropped": valid & ~observed,
+        "observed": valid & observed,
+    }
+    results: dict[str, float | int] = {
+        "valid_frames": int(valid.sum()),
+        "dropped_valid_frames": int((valid & ~observed).sum()),
+        "observed_valid_frames": int((valid & observed).sum()),
+    }
+    for group, selector in selectors.items():
+        if not selector.any():
+            values = {
+                "center_rmse_px": float("nan"),
+                "width_mae_px": float("nan"),
+                "height_mae_px": float("nan"),
+                "mean_iou": float("nan"),
             }
-            rows.append(row)
-            print(f"target {tid:2d} {mode:6s}  missing {row['missing_rate']:.3f}  "
-                  f"bursts {row['n_bursts']:3d}  gap frames {row['n_gap_frames']:3d}  "
-                  f"gap mean QR {row['qr_gap_mean']:.2f} KF {row['kf_gap_mean']:.2f}  "
-                  f"meas mean QR {row['qr_meas_mean']:.2f} KF {row['kf_meas_mean']:.2f}")
+        else:
+            truth = truth_boxes[selector]
+            predicted = estimates[selector]
+            center_error = np.linalg.norm(predicted[:, :2] - truth[:, :2], axis=1)
+            size_error = np.abs(predicted[:, 2:] - truth[:, 2:])
+            values = {
+                "center_rmse_px": float(np.sqrt(np.mean(center_error**2))),
+                "width_mae_px": float(size_error[:, 0].mean()),
+                "height_mae_px": float(size_error[:, 1].mean()),
+                "mean_iou": float(
+                    np.mean([_box_iou(a, b) for a, b in zip(truth, predicted)])
+                ),
+            }
+        for metric, value in values.items():
+            results[f"{metric}_{group}"] = value
+    return results
 
-            path = os.path.join(OUT, f"kf_vs_qr_t{tid}_{mode}.mp4")
-            render(path, frames, track, gap, X_qr[:, :2], S_kf[:, :2], d.DETRAC_IMG_DIR)
-            print(f"   wrote {path}")
 
-    csv_path = os.path.join(OUT, "results.csv")
-    with open(csv_path, "w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+def _draw_box(
+    image: NDArray[np.uint8],
+    box: FloatArray,
+    color: tuple[int, int, int],
+    label: str,
+) -> None:
+    if not np.isfinite(box).all() or box[2] <= 0 or box[3] <= 0:
+        return
+    x1, y1 = round(float(box[0])), round(float(box[1]))
+    x2, y2 = round(float(box[0] + box[2])), round(float(box[1] + box[3]))
+    cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+    cv2.putText(
+        image,
+        label,
+        (x1, max(18, y1 - 5)),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.45,
+        color,
+        1,
+        cv2.LINE_AA,
+    )
+
+
+def _render_video(
+    path: Path,
+    image_dir: Path,
+    frames: NDArray[np.int64],
+    truth_boxes: FloatArray,
+    observed_boxes: FloatArray,
+    estimates: dict[str, FloatArray],
+    observed: BoolArray,
+    fps: float,
+) -> None:
+    first_path = image_dir / f"img{frames[0]:05d}.jpg"
+    first_image = cv2.imread(str(first_path))
+    if first_image is None:
+        raise FileNotFoundError(f"could not read DETRAC frame {first_path}")
+    height, width = first_image.shape[:2]
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps,
+        (width, height),
+    )
+    if not writer.isOpened():
+        raise RuntimeError(f"could not open video writer for {path}")
+    try:
+        for index, frame in enumerate(frames):
+            image_path = image_dir / f"img{frame:05d}.jpg"
+            image = cv2.imread(str(image_path))
+            if image is None:
+                raise FileNotFoundError(f"could not read DETRAC frame {image_path}")
+            _draw_box(image, truth_boxes[index], COLORS["Ground truth"], "Ground truth")
+            if observed[index]:
+                _draw_box(
+                    image,
+                    observed_boxes[index],
+                    COLORS["Noisy detection"],
+                    "Noisy detection",
+                )
+            for name, boxes in estimates.items():
+                _draw_box(image, boxes[index], COLORS[name], name)
+            if not observed[index]:
+                cv2.putText(
+                    image,
+                    "NO DETECTION",
+                    (12, 28),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    (0, 0, 255),
+                    2,
+                    cv2.LINE_AA,
+                )
+            writer.write(image)
+    finally:
+        writer.release()
+
+
+def _write_rows(path: Path, rows: list[dict[str, object]]) -> None:
+    if not rows:
+        raise ValueError(f"cannot write empty results to {path}")
+    with path.open("w", newline="", encoding="utf-8") as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    print(f"wrote {csv_path}")
+
+
+def _summarize_runs(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    metrics = (
+        "center_rmse_px_all",
+        "center_rmse_px_dropped",
+        "width_mae_px_all",
+        "height_mae_px_all",
+        "mean_iou_all",
+        "mean_iou_dropped",
+        "runtime_ms_two_channels",
+    )
+    summary = []
+    groups = sorted({(str(row["mode"]), str(row["method"])) for row in rows})
+    for mode, method in groups:
+        matching = [
+            row for row in rows if row["mode"] == mode and row["method"] == method
+        ]
+        item: dict[str, object] = {
+            "mode": mode,
+            "method": method,
+            "runs": len(matching),
+        }
+        for metric in metrics:
+            values = np.asarray([row[metric] for row in matching], dtype=float)
+            values = values[np.isfinite(values)]
+            item[f"{metric}_mean"] = float(values.mean()) if values.size else float("nan")
+            item[f"{metric}_std"] = float(values.std(ddof=1)) if values.size > 1 else 0.0
+        summary.append(item)
+    return summary
+
+
+def run_experiment(
+    xml_path: Path,
+    image_dir: Path,
+    output_dir: Path,
+    target_ids: list[int],
+    seeds: list[int],
+    modes: list[str],
+    fps: float = 25.0,
+    sigma: float = 5.0,
+    process_density: float = 50.0,
+    initial_velocity_std: float = 50.0,
+    missing_rate: float = 0.30,
+    mean_burst: float = 8.0,
+    dense_qr_max_frames: int = 1000,
+    render_target: int | None = None,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    if fps <= 0 or sigma <= 0 or process_density <= 0:
+        raise ValueError("fps, sigma, and process_density must be positive")
+    if not target_ids or not seeds or not modes:
+        raise ValueError("at least one target, seed, and dropout mode are required")
+    if dense_qr_max_frames < 1:
+        raise ValueError("dense_qr_max_frames must be positive")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, object]] = []
+    frame_results: list[dict[str, object]] = []
+
+    for target_id in target_ids:
+        track = detrac.load_target_track(str(xml_path), target_id)
+        frames, truth_boxes, valid = _track_arrays(track)
+        time_steps = np.full(frames.size - 1, 1.0 / fps)
+        for seed in seeds:
+            for mode in modes:
+                observed_boxes, observed = _make_observations(
+                    truth_boxes,
+                    valid,
+                    mode,
+                    seed,
+                    sigma,
+                    missing_rate,
+                    mean_burst,
+                )
+                estimates, runtimes = _estimate_boxes(
+                    observed_boxes,
+                    time_steps,
+                    sigma,
+                    process_density,
+                    initial_velocity_std,
+                    include_dense_qr=frames.size <= dense_qr_max_frames,
+                )
+                reference = estimates["Block Cholesky"]
+                differences = {
+                    method: float(np.max(np.abs(boxes - reference)))
+                    for method, boxes in estimates.items()
+                }
+                for method, difference in differences.items():
+                    if method != "Causal Kalman" and difference > 1e-6:
+                        raise RuntimeError(
+                            f"{method} differs from block Cholesky by "
+                            f"{difference:.3e} for target {target_id}, seed {seed}"
+                        )
+                    row: dict[str, object] = {
+                        "target_id": target_id,
+                        "seed": seed,
+                        "mode": mode,
+                        "method": method,
+                        "frames": int(frames.size),
+                        "missing_rate_valid": float(
+                            (valid & ~observed).sum() / valid.sum()
+                        ),
+                        "runtime_ms_two_channels": runtimes[method],
+                        "max_box_difference_from_block": difference,
+                    }
+                    row.update(_metrics(truth_boxes, estimates[method], valid, observed))
+                    results.append(row)
+                    for index, frame in enumerate(frames):
+                        truth = truth_boxes[index]
+                        estimate = estimates[method][index]
+                        frame_results.append(
+                            {
+                                "target_id": target_id,
+                                "seed": seed,
+                                "mode": mode,
+                                "method": method,
+                                "frame": int(frame),
+                                "ground_truth_valid": bool(valid[index]),
+                                "measurement_observed": bool(observed[index]),
+                                "center_error_px": (
+                                    float(np.linalg.norm(estimate[:2] - truth[:2]))
+                                    if valid[index]
+                                    else float("nan")
+                                ),
+                                "width_abs_error_px": (
+                                    float(abs(estimate[2] - truth[2]))
+                                    if valid[index]
+                                    else float("nan")
+                                ),
+                                "height_abs_error_px": (
+                                    float(abs(estimate[3] - truth[3]))
+                                    if valid[index]
+                                    else float("nan")
+                                ),
+                                "iou": (
+                                    _box_iou(truth, estimate)
+                                    if valid[index]
+                                    else float("nan")
+                                ),
+                            }
+                        )
+
+                if render_target == target_id and seed == seeds[0]:
+                    video_path = (
+                        output_dir
+                        / f"detrac_t{target_id}_{mode}_seed{seed}.mp4"
+                    )
+                    _render_video(
+                        video_path,
+                        image_dir,
+                        frames,
+                        truth_boxes,
+                        observed_boxes,
+                        estimates,
+                        observed,
+                        fps,
+                    )
+
+    summary = _summarize_runs(results)
+    _write_rows(output_dir / "per_run_results.csv", results)
+    _write_rows(output_dir / "per_frame_results.csv", frame_results)
+    _write_rows(output_dir / "summary.csv", summary)
+    (output_dir / "EXPERIMENT_NOTES.md").write_text(
+        "# UA-DETRAC reconstruction experiment\n\n"
+        f"- Targets: {', '.join(map(str, target_ids))}; seeds: "
+        f"{', '.join(map(str, seeds))}.\n"
+        f"- Settings: {fps:g} fps, sigma={sigma:g} px, process density="
+        f"{process_density:g}, initial velocity std={initial_velocity_std:g} px/s.\n"
+        f"- Dropouts: {missing_rate:.0%} target rate, mean burst={mean_burst:g} frames.\n\n"
+        "Ground-truth XML boxes are perturbed with independent Gaussian "
+        "measurement noise and random/bursty "
+        "dropouts. This is a controlled corruption of annotations, not output "
+        "from an object detector. Block Cholesky, dense QR, RTS, and the causal "
+        "Kalman filter receive the same noisy observations and missing-frame "
+        "mask. Dense QR is included only through "
+        f"{dense_qr_max_frames} frames as a small/medium reference; its cost "
+        "grows rapidly with track length.\n\n"
+        "Metrics are calculated only where an XML ground-truth box exists; "
+        "dropped-frame metrics use the valid ground-truth frames whose "
+        "measurements were withheld. Videos are produced only for the selected "
+        "render target and first seed.\n",
+        encoding="utf-8",
+    )
+    return results, summary
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Compare trajectory estimators on UA-DETRAC annotations."
+    )
+    parser.add_argument("--xml", type=Path, required=True, help="MVI_39031 XML file")
+    parser.add_argument("--images", type=Path, required=True, help="sequence image directory")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path.home() / "Downloads" / "LA_DS_DETRAC_results",
+    )
+    parser.add_argument("--targets", type=int, nargs="+", required=True)
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42])
+    parser.add_argument("--modes", choices=("random", "bursty"), nargs="+",
+                        default=["random", "bursty"])
+    parser.add_argument("--fps", type=float, default=25.0)
+    parser.add_argument("--sigma", type=float, default=5.0)
+    parser.add_argument("--process-density", type=float, default=50.0)
+    parser.add_argument("--initial-velocity-std", type=float, default=50.0)
+    parser.add_argument("--missing-rate", type=float, default=0.30)
+    parser.add_argument("--mean-burst", type=float, default=8.0)
+    parser.add_argument("--dense-qr-max-frames", type=int, default=1000)
+    parser.add_argument("--render-target", type=int)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = _parse_args()
+    results, summary = run_experiment(
+        xml_path=args.xml,
+        image_dir=args.images,
+        output_dir=args.output,
+        target_ids=args.targets,
+        seeds=args.seeds,
+        modes=args.modes,
+        fps=args.fps,
+        sigma=args.sigma,
+        process_density=args.process_density,
+        initial_velocity_std=args.initial_velocity_std,
+        missing_rate=args.missing_rate,
+        mean_burst=args.mean_burst,
+        dense_qr_max_frames=args.dense_qr_max_frames,
+        render_target=args.render_target,
+    )
+    print(f"Wrote {len(results)} run rows to {args.output.resolve()}")
+    for row in summary:
+        print(
+            f"{row['mode']:6s} | {row['method']:14s} | "
+            f"center RMSE {row['center_rmse_px_all_mean']:.3f} px | "
+            f"IoU {row['mean_iou_all_mean']:.4f} | "
+            f"time {row['runtime_ms_two_channels_mean']:.2f} ms"
+        )
 
 
 if __name__ == "__main__":
