@@ -177,16 +177,11 @@ def _estimate_boxes(
 
 
 def _box_iou(first: FloatArray, second: FloatArray) -> float:
+    if not np.isfinite(first).all() or not np.isfinite(second).all():
+        return 0.0
     if first[2] <= 0 or first[3] <= 0 or second[2] <= 0 or second[3] <= 0:
         return 0.0
-    first_x1, first_y1 = first[:2]
-    first_x2, first_y2 = first_x1 + first[2], first_y1 + first[3]
-    second_x1, second_y1 = second[:2]
-    second_x2, second_y2 = second_x1 + second[2], second_y1 + second[3]
-    intersection = max(0.0, min(first_x2, second_x2) - max(first_x1, second_x1))
-    intersection *= max(0.0, min(first_y2, second_y2) - max(first_y1, second_y1))
-    union = first[2] * first[3] + second[2] * second[3] - intersection
-    return float(intersection / union) if union > 0 else 0.0
+    return float(detrac.box_iou(first, second))
 
 
 def _metrics(
@@ -239,8 +234,10 @@ def _draw_box(
 ) -> None:
     if not np.isfinite(box).all() or box[2] <= 0 or box[3] <= 0:
         return
-    x1, y1 = round(float(box[0])), round(float(box[1]))
-    x2, y2 = round(float(box[0] + box[2])), round(float(box[1] + box[3]))
+    x1 = round(float(box[0] - box[2] / 2))
+    y1 = round(float(box[1] - box[3] / 2))
+    x2 = round(float(box[0] + box[2] / 2))
+    y2 = round(float(box[1] + box[3] / 2))
     cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
     cv2.putText(
         image,

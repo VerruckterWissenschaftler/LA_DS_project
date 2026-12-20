@@ -3,6 +3,8 @@ from scipy.io import savemat
 
 from detrac_test import load_target_track, solve_track
 from kf_vs_qr import (
+    _box_iou,
+    _draw_box,
     _estimate_boxes,
     _make_observations,
     _metrics,
@@ -11,6 +13,22 @@ from kf_vs_qr import (
 )
 from plot_kf_qr_errors import plot_errors
 from summary_iou_error import plot_summary
+
+
+def test_runner_iou_uses_center_coordinates():
+    first = np.array([10.0, 10.0, 8.0, 8.0])
+    second = np.array([14.0, 10.0, 12.0, 8.0])
+
+    np.testing.assert_allclose(_box_iou(first, second), 3 / 7)
+
+
+def test_video_overlay_draws_box_around_its_center():
+    image = np.zeros((80, 80, 3), dtype=np.uint8)
+    color = (10, 20, 30)
+
+    _draw_box(image, np.array([30.0, 40.0, 10.0, 8.0]), color, "")
+
+    np.testing.assert_array_equal(image[36, 25], color)
 
 
 def test_track_arrays_preserves_unannotated_frames():

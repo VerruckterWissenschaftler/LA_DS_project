@@ -362,16 +362,21 @@ measurements, seeds 42/43/44, and both random and bursty missingness.
 Each table entry is a mean over nine target/seed runs; the offline methods
 solve the same noisy observations and missing-frame mask:
 
+The runner previously treated center-based boxes as if their centers were
+top-left corners when drawing overlays and calculating IoU. The corrected
+overlays and IoU values below supersede earlier outputs; center RMSE is
+unchanged because it compares center coordinates directly.
+
 | Dropout | Method | Center RMSE all (px) | Center RMSE dropped (px) | Mean IoU all | Mean IoU dropped | Runtime for two channels (ms) |
 |---|---|---:|---:|---:|---:|---:|
-| Random | Block Cholesky | 5.942 | 6.190 | 0.8080 | 0.8031 | 26.19 |
-| Random | Dense QR | 5.942 | 6.190 | 0.8080 | 0.8031 | 170.72 |
-| Random | RTS smoother | 5.942 | 6.190 | 0.8080 | 0.8031 | 16.99 |
-| Random | Causal Kalman | 8.421 | 9.644 | 0.7071 | 0.6823 | 8.02 |
-| Bursty | Block Cholesky | 6.694 | 8.857 | 0.8004 | 0.7290 | 26.28 |
-| Bursty | Dense QR | 6.694 | 8.857 | 0.8004 | 0.7290 | 184.65 |
-| Bursty | RTS smoother | 6.694 | 8.857 | 0.8004 | 0.7290 | 17.57 |
-| Bursty | Causal Kalman | 15.027 | 25.985 | 0.6865 | 0.5304 | 8.30 |
+| Random | Block Cholesky | 5.942 | 6.190 | 0.8398 | 0.8350 | 26.55 |
+| Random | Dense QR | 5.942 | 6.190 | 0.8398 | 0.8350 | 171.03 |
+| Random | RTS smoother | 5.942 | 6.190 | 0.8398 | 0.8350 | 17.25 |
+| Random | Causal Kalman | 8.421 | 9.644 | 0.7361 | 0.7141 | 8.05 |
+| Bursty | Block Cholesky | 6.694 | 8.857 | 0.8340 | 0.7757 | 26.52 |
+| Bursty | Dense QR | 6.694 | 8.857 | 0.8340 | 0.7757 | 182.37 |
+| Bursty | RTS smoother | 6.694 | 8.857 | 0.8340 | 0.7757 | 17.73 |
+| Bursty | Causal Kalman | 15.027 | 25.985 | 0.7137 | 0.5580 | 8.38 |
 
 Block Cholesky, dense QR, and RTS agree within \(1.41\times10^{-8}\) maximum
 box-state difference. The causal filter is intentionally different because
@@ -412,10 +417,11 @@ The benchmark CSVs and run notes are in
 
 The implementation and data integration have been validated on Python 3.14.6:
 
-- 32 tests pass, including XML/MAT loader and end-to-end runner fixtures.
+- 34 tests pass, including XML/MAT loader, box-coordinate, and end-to-end
+  runner fixtures.
 - Targeted Ruff checks, `uv lock --check`, and `uv build` pass.
-- The MVI_39031 experiment produced 72 result rows and two 262-frame
-  960x540, 25-fps overlay videos.
+- The MVI_39031 experiment produced 72 result rows and six 960x540, 25-fps
+  overlay videos (101, 248, and 262 frames for targets 2, 21, and 25).
 - The million-frame benchmark completed for the structured methods; dense QR
   is intentionally restricted to small cases.
 - A repository-wide Ruff run also reports pre-existing import-order findings
