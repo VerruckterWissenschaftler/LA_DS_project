@@ -17,6 +17,9 @@ The batch estimators should agree on identical inputs. Agreement validates
 their implementations against the stated model; it does not prove that the
 model or noise settings describe real detector errors.
 
+For a defense-oriented walkthrough with code examples, equations, and
+experiment findings, see [STUDY_GUIDE.md](./STUDY_GUIDE.md).
+
 ## Model and experiment protocol
 
 Each box `[cx, cy, w, h]` is split into two independent channels: centre
