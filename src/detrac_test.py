@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.io import loadmat
 
 from trajectory import solve_batch_block_cholesky
 
@@ -18,7 +19,14 @@ PRIOR_VEL_SD = 50.0      # prior std of velocity (px/s); not measured, so kept l
 
 
 def load_target_track(xml_path, target_id):
-    """Return {frame_num: (cx, cy, w, h)} in pixels for one target id."""
+    """Return {frame_num: (cx, cy, w, h)} in pixels for one target id.
+
+    Both UA-DETRAC XML and MATLAB ``gtInfo`` annotations are supported.
+    """
+    annotation_path = Path(xml_path)
+    if annotation_path.suffix.lower() == ".mat":
+        return _load_mat_target_track(annotation_path, target_id)
+
     root = ET.parse(xml_path).getroot()
     track = {}
     for frame in root.findall('frame'):
@@ -31,6 +39,59 @@ def load_target_track(xml_path, target_id):
                 track[num] = (l + w / 2, tp + h / 2, w, h)
     if not track:
         raise ValueError(f"target {target_id} not found in {xml_path}")
+    return track
+
+
+def _load_mat_target_track(mat_path, target_id):
+    """Read one 1-based target column from UA-DETRAC's MATLAB annotations."""
+    annotation = loadmat(mat_path, squeeze_me=True, struct_as_record=False)
+    if "gtInfo" not in annotation:
+        raise ValueError(f"MAT annotation {mat_path} does not contain gtInfo")
+    gt_info = annotation["gtInfo"]
+
+    try:
+        x_values = np.asarray(gt_info.X, dtype=float)
+        y_values = np.asarray(gt_info.Y, dtype=float)
+        widths = np.asarray(gt_info.W, dtype=float)
+        heights = np.asarray(gt_info.H, dtype=float)
+        frame_nums = np.atleast_1d(np.asarray(gt_info.frameNums, dtype=float))
+    except AttributeError as exc:
+        raise ValueError(f"MAT annotation {mat_path} has an incomplete gtInfo") from exc
+
+    if x_values.ndim != 2:
+        raise ValueError(f"gtInfo.X in {mat_path} must be a 2D frame-by-target array")
+    expected_shape = x_values.shape
+    if any(
+        values.shape != expected_shape
+        for values in (y_values, widths, heights)
+    ):
+        raise ValueError(f"gtInfo box arrays in {mat_path} must have matching shapes")
+    if frame_nums.ndim != 1 or frame_nums.size != expected_shape[0]:
+        raise ValueError(f"gtInfo.frameNums in {mat_path} must match the box frame count")
+    if not np.isfinite(frame_nums).all() or not np.equal(frame_nums, np.floor(frame_nums)).all():
+        raise ValueError(f"gtInfo.frameNums in {mat_path} must contain finite integers")
+    if np.any(frame_nums < 1) or np.unique(frame_nums).size != frame_nums.size:
+        raise ValueError(f"gtInfo.frameNums in {mat_path} must be unique positive frame numbers")
+    if target_id < 1 or target_id > expected_shape[1]:
+        raise ValueError(
+            f"target {target_id} is outside the 1-{expected_shape[1]} range in {mat_path}"
+        )
+
+    column = target_id - 1
+    boxes = np.column_stack(
+        (x_values[:, column], y_values[:, column], widths[:, column], heights[:, column])
+    )
+    present = (boxes[:, 2] > 0) & (boxes[:, 3] > 0)
+    if np.any(present & ~np.isfinite(boxes).all(axis=1)):
+        raise ValueError(f"target {target_id} has a non-finite box in {mat_path}")
+
+    track = {
+        int(frame): tuple(float(value) for value in box)
+        for frame, box, is_present in zip(frame_nums, boxes, present, strict=True)
+        if is_present
+    }
+    if not track:
+        raise ValueError(f"target {target_id} not found in {mat_path}")
     return track
 
 
@@ -183,7 +244,10 @@ def run_detrac_demo(target_id=4, sigma=5.0, qc=(50.0, 50.0), fps=DETRAC_FPS,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--xml", type=Path, default=DETRAC_XML)
+    parser.add_argument(
+        "--annotations", "--xml", dest="xml", type=Path, default=DETRAC_XML,
+        help="UA-DETRAC XML or MATLAB annotation file",
+    )
     parser.add_argument("--images", type=Path, default=DETRAC_IMG_DIR)
     parser.add_argument("--target", type=int, default=4)
     parser.add_argument("--gap-length", type=int, default=120)

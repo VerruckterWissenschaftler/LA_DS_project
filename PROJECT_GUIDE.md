@@ -1,6 +1,6 @@
 # Project guide: offline trajectory reconstruction
 
-This guide explains the implementation, mathematical choices, experiments, and defence points. The package solves one two-coordinate trajectory at a time; run it once for the box centre and once for width/height. The feature branch has been rebased onto `origin/main` and the UA-DETRAC runner now compares block Cholesky, dense QR, RTS, and the causal Kalman filter on identical seeded noisy/masked inputs. The UA-DETRAC dataset itself is not present locally, so its integrated runner has been tested with synthetic XML fixtures; the downloaded UAVDT M0703 annotations and frames support the multi-track real-video study described below.
+This guide explains the implementation, mathematical choices, experiments, and defence points. The package solves one two-coordinate trajectory at a time; run it once for the box centre and once for width/height. The feature branch has been rebased onto `origin/main` and the UA-DETRAC runner compares block Cholesky, dense QR, RTS, and the causal Kalman filter on identical seeded noisy/masked inputs. Its loader accepts both XML and MATLAB `gtInfo` annotations; the downloaded MVI_39031 sequence now supports the integrated UA-DETRAC experiment.
 
 ## 1. Contribution scope and project status
 
@@ -368,6 +368,38 @@ equivalence under the chosen model, not estimator accuracy rankings. The
 annotations are ground truth with simulated corruption, not detector output.
 The results are under `~/Downloads/LA_DS_UAVDT_study/`.
 
+### UA-DETRAC MVI_39031 experiment
+
+The downloaded `MVI_39031.mat` file contains `gtInfo` arrays with one column
+per 1-based target ID; `X` and `Y` are box centers, `W` and `H` are box sizes,
+and zero-sized entries mean the target is absent in that frame. The loader
+retains annotated frame numbers and the existing XML path remains supported.
+Targets 2, 21, and 25 (101, 248, and 262 annotated frames) were tested at
+25 fps with 5 px measurement noise, process density 50, 30% missing
+measurements, seeds 42/43/44, and both random and bursty missingness.
+
+Each table entry is a mean over nine target/seed runs; the offline methods
+solve the same noisy observations and missing-frame mask:
+
+| Dropout | Method | Center RMSE all (px) | Center RMSE dropped (px) | Mean IoU all | Mean IoU dropped | Runtime for two channels (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| Random | Block Cholesky | 5.942 | 6.190 | 0.8080 | 0.8031 | 26.19 |
+| Random | Dense QR | 5.942 | 6.190 | 0.8080 | 0.8031 | 170.72 |
+| Random | RTS smoother | 5.942 | 6.190 | 0.8080 | 0.8031 | 16.99 |
+| Random | Causal Kalman | 8.421 | 9.644 | 0.7071 | 0.6823 | 8.02 |
+| Bursty | Block Cholesky | 6.694 | 8.857 | 0.8004 | 0.7290 | 26.28 |
+| Bursty | Dense QR | 6.694 | 8.857 | 0.8004 | 0.7290 | 184.65 |
+| Bursty | RTS smoother | 6.694 | 8.857 | 0.8004 | 0.7290 | 17.57 |
+| Bursty | Causal Kalman | 15.027 | 25.985 | 0.6865 | 0.5304 | 8.30 |
+
+Block Cholesky, dense QR, and RTS agree within \(1.41\times10^{-8}\) maximum
+box-state difference. The causal filter is intentionally different because
+it does not use future observations. These results validate the integrated
+MAT loader and experiment on real annotated frames; noise and missing
+detections are still simulated, not produced by an object detector. The
+overlay videos and CSVs are in `~/Downloads/LA_DS_DETRAC_results/`; the
+selected target-25 videos each contain 262 frames at 25 fps.
+
 ### Scaling and dtype/conditioning study
 
 Peak memory below is Python/NumPy allocation traced with `tracemalloc`; it
@@ -397,22 +429,23 @@ The benchmark CSVs and run notes are in
 
 ## 10. Readiness and remaining project work
 
-The implementation and experiments are substantially complete, but the
-project still needs a UA-DETRAC run with the actual dataset and the final
-course report. The integration uses the latest fetched `origin/main` loader
-and dropout code, but no UA-DETRAC annotation/image files are present in this
-local Downloads directory.
+The core implementation and both dataset experiments are now in place. The
+main remaining work is the final course report/reflection, classmate review,
+and final submission preparation; the UA-DETRAC runner has now been exercised
+on the downloaded sequence rather than only on synthetic XML fixtures.
 
-**Implementation readiness: about 80%; submission readiness: about 65%.**
-The gap is the actual UA-DETRAC run, classmate review, course citations, and
-the lab/LLM reflection/final report.
+**Implementation readiness: about 90%; submission readiness: about 75%.**
+The remaining gap is course-specific writing/citations and peer review, not
+the numerical implementation or dataset integration.
 
 Verified on Python 3.14.6 after rebasing:
 
-- 31 tests pass.
-- Ruff passes on changed Python source and tests.
+- 32 tests pass.
+- Ruff passes on changed Python source and tests, including the MAT loader.
 - `uv sync --locked`, `uv lock --check`, and `uv build` pass.
-- The integrated UA-DETRAC runner passes an end-to-end synthetic-XML test.
+- The integrated UA-DETRAC runner passes end-to-end XML and MAT fixture tests
+  and produced 72 result rows on the downloaded MVI_39031 data.
+- Both target-25 overlay videos decode as 262-frame, 960x540, 25-fps videos.
 - The M0703 study used actual annotated video frames but simulated noise and
   dropouts; it did not use detector-generated boxes.
 - A repository-wide `uv run ruff check` also lints the existing notebook and
@@ -422,15 +455,13 @@ Verified on Python 3.14.6 after rebasing:
 
 Remaining steps:
 
-1. Run the new UA-DETRAC command on the agreed sequence and targets when those
-   files are available; keep datasets and generated outputs out of Git.
-2. Ask the classmate to confirm fps, process-noise settings, dropout protocol,
+1. Ask the classmate to confirm the model/noise settings, dropout protocol,
    and Python 3.14 compatibility, then review the integrated branch.
-3. Add course-required textbook/survey citations and write the lab/LLM
+2. Add course-required textbook/survey citations and write the lab/LLM
    reflection in the student's own words. Do not claim a detector experiment.
-4. Run `uv sync --locked`, all tests, targeted Ruff checks, and `uv build`;
+3. Run `uv sync --locked`, all tests, targeted Ruff checks, and `uv build`;
    inspect the worktree and make focused commits.
-5. Push/open a PR only after classmate review.
+4. Push/open a PR only after classmate review.
 
 Suggested references to check against the course bibliography:
 
@@ -445,25 +476,20 @@ at `a182326`; check for any later classmate commits before pushing or submitting
 
 ### Commit/review state
 
-The initial Python environment, block solver/RTS, M0703 pilot, cleanup, and
-guide were committed in focused commits before the rebase. The newer
-UA-DETRAC integration, repeated UAVDT study, scaling tool, and updated
-documentation are currently uncommitted changes. Keep the datasets and
-generated media/results outside Git and stage only the intended source/docs.
+The initial Python environment, block solver/RTS, M0703 pilot, cleanup,
+UA-DETRAC integration, repeated UAVDT study, and scaling tool are committed in
+focused commits. The current UA-DETRAC MAT-loader support, its focused test,
+and documentation/results update are uncommitted. Keep datasets and generated
+media/results outside Git and stage only the intended source/docs.
 
 The branch is `feature/block-cholesky`, rebased onto the fetched
 `origin/main` commit `a182326`. The branch has not been pushed. Before pushing,
 ask the classmate to confirm there are no newer unpushed changes and review
 the integration.
 
-**Earlier Python 3.14 check (historical):** the 23 tests and Ruff passed on Python
-3.14.6 in an isolated `uv` environment using the versions pinned by fetched
-`origin/main`. The 23 tests also pass in the current Python 3.12.13 project
-environment. This establishes that the current code passes those checks on
-both interpreters, but not that `uv sync`, package building, or the shared
-UA-DETRAC scripts had been validated under 3.14 at that point. The project
-metadata has since been aligned to Python `>=3.14`; current post-integration
-build validation is still required.
+Python 3.14.6 is the configured project runtime. The test suite, targeted lint,
+lock consistency, and package build have passed after the MAT-loader change.
+Repeat the validation after any further edits before submission.
 
 This guide reflects the fetched public branch and local integration at
 `a182326`; check for any later classmate commits before pushing or submitting.

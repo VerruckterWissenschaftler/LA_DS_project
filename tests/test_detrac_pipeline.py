@@ -1,6 +1,7 @@
 import numpy as np
+from scipy.io import savemat
 
-from detrac_test import solve_track
+from detrac_test import load_target_track, solve_track
 from kf_vs_qr import (
     _estimate_boxes,
     _make_observations,
@@ -23,6 +24,32 @@ def test_track_arrays_preserves_unannotated_frames():
     np.testing.assert_array_equal(frames, [10, 11, 12])
     np.testing.assert_array_equal(valid, [True, False, True])
     assert np.isnan(boxes[1]).all()
+
+
+def test_mat_loader_maps_one_based_targets_and_skips_zero_sized_boxes(tmp_path):
+    annotation_path = tmp_path / "sequence.mat"
+    savemat(
+        annotation_path,
+        {
+            "gtInfo": {
+                "X": np.array([[10.5, 40.0], [0.0, 42.0], [12.5, 44.0]]),
+                "Y": np.array([[20.0, 50.0], [0.0, 52.0], [22.0, 54.0]]),
+                "W": np.array([[8.0, 6.0], [0.0, 6.0], [10.0, 6.0]]),
+                "H": np.array([[4.0, 5.0], [0.0, 5.0], [6.0, 5.0]]),
+                "frameNums": np.array([3, 4, 5]),
+            }
+        },
+    )
+
+    assert load_target_track(annotation_path, 1) == {
+        3: (10.5, 20.0, 8.0, 4.0),
+        5: (12.5, 22.0, 10.0, 6.0),
+    }
+    assert load_target_track(annotation_path, 2) == {
+        3: (40.0, 50.0, 6.0, 5.0),
+        4: (42.0, 52.0, 6.0, 5.0),
+        5: (44.0, 54.0, 6.0, 5.0),
+    }
 
 
 def test_single_track_demo_uses_block_cholesky_with_a_missing_measurement():

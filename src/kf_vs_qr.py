@@ -484,7 +484,7 @@ def run_experiment(
         f"- Settings: {fps:g} fps, sigma={sigma:g} px, process density="
         f"{process_density:g}, initial velocity std={initial_velocity_std:g} px/s.\n"
         f"- Dropouts: {missing_rate:.0%} target rate, mean burst={mean_burst:g} frames.\n\n"
-        "Ground-truth XML boxes are perturbed with independent Gaussian "
+        "Ground-truth annotation boxes are perturbed with independent Gaussian "
         "measurement noise and random/bursty "
         "dropouts. This is a controlled corruption of annotations, not output "
         "from an object detector. Block Cholesky, dense QR, RTS, and the causal "
@@ -492,7 +492,7 @@ def run_experiment(
         "mask. Dense QR is included only through "
         f"{dense_qr_max_frames} frames as a small/medium reference; its cost "
         "grows rapidly with track length.\n\n"
-        "Metrics are calculated only where an XML ground-truth box exists; "
+        "Metrics are calculated only where a ground-truth box exists; "
         "dropped-frame metrics use the valid ground-truth frames whose "
         "measurements were withheld. Videos are produced only for the selected "
         "render target and first seed.\n",
@@ -505,7 +505,10 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Compare trajectory estimators on UA-DETRAC annotations."
     )
-    parser.add_argument("--xml", type=Path, required=True, help="MVI_39031 XML file")
+    parser.add_argument(
+        "--annotations", "--xml", dest="xml", type=Path, required=True,
+        help="MVI_39031 XML or MATLAB annotation file",
+    )
     parser.add_argument("--images", type=Path, required=True, help="sequence image directory")
     parser.add_argument(
         "--output",

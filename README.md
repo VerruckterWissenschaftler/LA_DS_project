@@ -49,17 +49,17 @@ ignored.
 
 ## UA-DETRAC experiment
 
-The runner uses the existing UA-DETRAC XML loader and `la-code` dropout
-models. Supply local paths explicitly; there are no machine-specific Windows
-paths in the command:
+The runner supports both UA-DETRAC XML annotations and the MATLAB
+`gtInfo` annotations. For MAT files, target IDs are 1-based columns; zero-sized
+boxes mark frames where that target is absent. Supply local paths explicitly:
 
 ```bash
 uv run python src/kf_vs_qr.py \
-  --xml /path/to/DETRAC-Test-Annotations-XML/MVI_39031.xml \
+  --annotations /path/to/DETRAC-Test-Annotations-MAT/MVI_39031.mat \
   --images /path/to/DETRAC-Images/MVI_39031 \
-  --targets 4 11 \
+  --targets 2 21 25 \
   --seeds 42 43 44 \
-  --render-target 4
+  --render-target 25
 ```
 
 The default output directory is `~/Downloads/LA_DS_DETRAC_results/`. It
@@ -89,7 +89,7 @@ The single-object interactive replay is also configurable:
 
 ```bash
 uv run python src/detrac_test.py \
-  --xml /path/to/MVI_39031.xml \
+  --annotations /path/to/MVI_39031.mat \
   --images /path/to/MVI_39031 \
   --target 4 --gap-length 120
 ```
