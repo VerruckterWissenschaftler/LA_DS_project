@@ -17,8 +17,17 @@ The batch estimators should agree on identical inputs. Agreement validates
 their implementations against the stated model; it does not prove that the
 model or noise settings describe real detector errors.
 
-For a defense-oriented walkthrough with code examples, equations, and
-experiment findings, see [STUDY_GUIDE.md](./STUDY_GUIDE.md).
+For the solver derivation, experiment results, and project status, see
+[PROJECT_GUIDE.md](./PROJECT_GUIDE.md) and [math.md](./math.md).
+
+## Visual example
+
+![Synthetic trajectory with withheld measurements and offline versus causal estimates](assets/trajectory_reconstruction_demo.gif)
+
+This deterministic synthetic illustration shows why an offline smoother can
+use later observations to bridge a gap while a causal filter cannot. It is not
+footage or detector output from either dataset. Regenerate it with
+`uv run python assets/generate_reconstruction_demo.py`.
 
 ## Model and experiment protocol
 
@@ -94,8 +103,9 @@ position (about `[103.76, 80.94]` here); the causal filter cannot see it yet.
 Each estimate is for one two-coordinate channel. For a bounding box, run the
 same model separately for center `(cx, cy)` and size `(w, h)`.
 
-The datasets and generated videos/results are local-only; do not add them to
-Git. Repository-root `M0703/` and `UAV-benchmark-MOTD_v1.0/` directories are
+Keep dataset files and videos/results generated from dataset frames out of
+Git. The small synthetic illustration above is intentionally versioned.
+Repository-root `M0703/` and `UAV-benchmark-MOTD_v1.0/` directories are
 ignored.
 
 ## UA-DETRAC experiment
