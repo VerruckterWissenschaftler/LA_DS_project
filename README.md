@@ -46,6 +46,54 @@ uv sync
 uv run pytest -q
 ```
 
+## Quick example: reconstruct a missing observation
+
+This small example runs without any dataset. A missing measurement is two
+`NaN` values for the batch estimators and `None` for the causal filter:
+
+```python
+import numpy as np
+from kalman_filter import KalmanFilter
+from trajectory import (
+    rts_smoother,
+    solve_batch_block_cholesky,
+    solve_batch_dense_qr,
+)
+
+observations = np.array([
+    [100.0, 80.0],
+    [102.0, 80.5],
+    [np.nan, np.nan],
+    [106.0, 81.5],
+])
+dt = np.full(len(observations) - 1, 1 / 25)
+settings = dict(
+    measurement_std=2.0,
+    acceleration_spectral_density=20.0,
+    initial_velocity_std=50.0,
+)
+
+block = solve_batch_block_cholesky(observations, dt, **settings)
+qr = solve_batch_dense_qr(observations, dt, **settings)
+rts = rts_smoother(observations, dt, **settings)
+np.testing.assert_allclose(block, qr, rtol=1e-8, atol=1e-8)
+np.testing.assert_allclose(block, rts, rtol=1e-8, atol=1e-8)
+
+measurements = [
+    row if np.isfinite(row).all() else None for row in observations
+]
+causal, _ = KalmanFilter(
+    observations[0], sigma=2.0, qc=np.diag([20.0, 20.0])
+).run(measurements, dt)
+print("offline estimate at missing frame:", block[2, :2])
+print("causal estimate at missing frame:", causal[2, :2])
+```
+
+The batch methods use the later observation to reconstruct the missing
+position (about `[103.76, 80.94]` here); the causal filter cannot see it yet.
+Each estimate is for one two-coordinate channel. For a bounding box, run the
+same model separately for center `(cx, cy)` and size `(w, h)`.
+
 The datasets and generated videos/results are local-only; do not add them to
 Git. Repository-root `M0703/` and `UAV-benchmark-MOTD_v1.0/` directories are
 ignored.
