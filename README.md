@@ -20,15 +20,6 @@ model or noise settings describe real detector errors.
 For the solver derivation, experiment results, and project status, see
 [PROJECT_GUIDE.md](./PROJECT_GUIDE.md) and [math.md](./math.md).
 
-## Visual example
-
-![Synthetic trajectory with withheld measurements and offline versus causal estimates](assets/trajectory_reconstruction_demo.gif)
-
-This deterministic synthetic illustration shows why an offline smoother can
-use later observations to bridge a gap while a causal filter cannot. It is not
-footage or detector output from either dataset. Regenerate it with
-`uv run python assets/generate_reconstruction_demo.py`.
-
 ## Model and experiment protocol
 
 Each box `[cx, cy, w, h]` is split into two independent channels: centre
@@ -104,8 +95,7 @@ Each estimate is for one two-coordinate channel. For a bounding box, run the
 same model separately for center `(cx, cy)` and size `(w, h)`.
 
 Keep dataset files and videos/results generated from dataset frames out of
-Git. The small synthetic illustration above is intentionally versioned.
-Repository-root `M0703/` and `UAV-benchmark-MOTD_v1.0/` directories are
+Git. Repository-root `M0703/` and `UAV-benchmark-MOTD_v1.0/` directories are
 ignored.
 
 ## UA-DETRAC experiment
@@ -135,6 +125,8 @@ contains:
 Dense QR is skipped for tracks longer than 1,000 frames by default; adjust
 this safety limit with `--dense-qr-max-frames` if the reference solve is
 feasible for your machine and track length.
+The MP4 overlays use the actual dataset frames; keep them local unless the
+dataset terms explicitly permit redistribution.
 
 Plot a run's per-frame errors and the aggregate comparison:
 

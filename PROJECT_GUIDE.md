@@ -1,6 +1,10 @@
 # Project guide: offline trajectory reconstruction
 
-This guide explains the implementation, mathematical choices, experiments, and defence points. The package solves one two-coordinate trajectory at a time; run it once for the box centre and once for width/height. The feature branch has been rebased onto `origin/main` and the UA-DETRAC runner compares block Cholesky, dense QR, RTS, and the causal Kalman filter on identical seeded noisy/masked inputs. Its loader accepts both XML and MATLAB `gtInfo` annotations; the downloaded MVI_39031 sequence now supports the integrated UA-DETRAC experiment.
+This guide explains the model, implementation, experiments, and limitations.
+The package solves one two-coordinate trajectory at a time; run it once for
+box center and once for width/height. The UA-DETRAC runner compares block
+Cholesky, dense QR, RTS, and a causal Kalman filter on identical seeded
+noisy/masked inputs. It accepts both XML and MATLAB `gtInfo` annotations.
 
 ## 1. Contribution scope and project status
 
@@ -11,9 +15,9 @@ The bounded contribution in this worktree is:
 3. validate the solution against dense QR and an RTS smoother using the same model and observations;
 4. document the derivation, implementation, tests, and limitations.
 
-This extends the project work previously checked on the public `main`: that work compared dense batch QR with a **forward-only** Kalman filter and included the UA-DETRAC/dropout experiment. The rebased runner now uses the shared XML loader and dropout module while adding the block solver, dense QR reference, RTS smoother, seeded noise, and configurable local paths. The M0703 study is a separate dataset experiment and is not detector evaluation.
-
-The tests verify solver correctness and estimator equivalence on controlled inputs. A separate M0703 pilot now evaluates one annotated UAVDT track after simulated noise and dropouts. It is not detector-generated input or a broad accuracy study; its single-run timings do not demonstrate runtime scaling.
+The tests validate solver correctness and equivalence on controlled inputs.
+The UA-DETRAC and UAVDT studies use annotated boxes as ground truth, then add
+simulated noise and missing measurements. Neither study uses detector output.
 
 ## 2. Problem and model
 
@@ -297,57 +301,34 @@ step is an explicit assumption; confirm it against the classmate's chosen
 protocol before final submission. Dataset folders are local-only and ignored
 by Git.
 
-## 9. Classmate feedback and response
+## 9. Experiments and numerical decisions
 
-On 2026-12-20, the classmate suggested adding an RTS smoother if it was not
-already implemented; timing and measuring memory on very large problems
-(approximately \(10^6\)); considering COO sparse matrices; comparing
-conditioning, accuracy, and runtime across float16/32/64/128 and integer
-types; and optionally recording a custom video and running a detector. They
-also noted that UA-DETRAC should be sufficient and that `main` already has
-scripts to run it and generate synthetic missing detections.
-
-**What is now addressed:** `rts_smoother` is implemented and tested against
-batch QR and block Cholesky; the UA-DETRAC runner uses the shared XML loader
-and dropout models; and four UAVDT tracks have been tested over three seeds.
-Structured scaling, conditioning, and dtype behavior have also been measured.
+The primary experiment uses UA-DETRAC; the smaller UAVDT M0703 study is
+supplementary. Both evaluate reconstruction from annotated ground-truth boxes
+after controlled corruption, not object-detection quality.
 
 **Technical scope notes:**
 
-- At \(10^6\) frames, a dense trajectory matrix is not a practical
-  experiment: with four states per frame, even one dense float64 square
-  matrix would require about 128 TB, before factorization workspace. Do not
-  attempt dense QR at that size. Benchmark dense QR only on small tracks;
-  benchmark the block solver and RTS on increasing sizes before attempting
-  a million-frame structured case. This project has completed that measured
-  structured run; dense QR remains limited to small cases.
-- In this package, the observation matrix `H` is a fixed 2-by-4 position
-  selector with two singular values equal to 1; its 2-norm condition number
-  is 1. In shared `main`, `src/la_utils.py` uses `H` for the full stacked
-  design matrix returned by `construct_H`; that is likely what the classmate
-  means by conditioning `H`. Study the singular values/conditioning of the
-  full whitened design matrix or the block normal matrix on small controlled
-  cases as noise settings and track length change. Avoid forming a huge dense
-  matrix just to estimate its condition number.
-- Shared `src/la_utils.py` uses COO blocks when building some matrices but
-  calls `.toarray()` before solving. That is not an end-to-end sparse solve.
-  The block-tridiagonal solver exploits the trajectory structure directly;
-  compare it with a genuinely sparse implementation only if that comparison
-  is a specific project objective.
+- At \(10^6\) frames, one dense float64 \(4T\times4T\) matrix would require
+  about 128 TB, before factorization workspace. Dense QR is therefore limited
+  to small cases; the structured block solver and RTS were measured up to
+  one million frames.
+- The observation selector \(H\) is a fixed 2-by-4 matrix with 2-norm
+  condition number 1. The more informative conditioning measure is for the
+  full whitened design matrix; the benchmark reports it for a controlled
+  32-frame case. Avoid constructing a huge dense matrix solely to estimate
+  its condition number.
+- Generic COO storage is not an end-to-end sparse solve if it is converted
+  to dense before factorization. The block solver directly exploits the
+  known block-tridiagonal structure.
 - The solver currently coerces inputs to float64. Float16/float128 support
   depends on the NumPy linear-algebra backend and must be checked before
   promising a comparison. Integer arithmetic is not an appropriate
   precision for Cholesky/QR; compare integer input only to verify safe
   promotion to floating point. A dtype study would require deliberate
   dtype support and accuracy tests, not just changing the input array type.
-- A custom video plus detector is optional scope, not required to validate
-  the block solver. The current M0703 pilot evaluates controlled corruption
-  of annotations; if detector-generated observations are required, keep that
-  as a separate experiment and use the existing shared pipeline where
-  possible.
-- The classmate says UA-DETRAC should be sufficient and its `main` branch
-  already has data/dropout scripts. M0703 is therefore an optional pilot, not
-  a reason to maintain a second full dataset pipeline.
+- Detector-generated observations would be a separate experiment. Do not
+  describe the simulated corruption of ground truth as detector output.
 
 ### M0703 multi-track accuracy
 
@@ -427,69 +408,27 @@ methods. Dense QR is not attempted at that size because one dense float64
 The benchmark CSVs and run notes are in
 `~/Downloads/LA_DS_solver_benchmark_million/`.
 
-## 10. Readiness and remaining project work
+## 10. Validation and remaining work
 
-The core implementation and both dataset experiments are now in place. The
-main remaining work is the final course report/reflection, classmate review,
-and final submission preparation; the UA-DETRAC runner has now been exercised
-on the downloaded sequence rather than only on synthetic XML fixtures.
+The implementation and data integration have been validated on Python 3.14.6:
 
-**Implementation readiness: about 90%; submission readiness: about 75%.**
-The remaining gap is course-specific writing/citations and peer review, not
-the numerical implementation or dataset integration.
+- 32 tests pass, including XML/MAT loader and end-to-end runner fixtures.
+- Targeted Ruff checks, `uv lock --check`, and `uv build` pass.
+- The MVI_39031 experiment produced 72 result rows and two 262-frame
+  960x540, 25-fps overlay videos.
+- The million-frame benchmark completed for the structured methods; dense QR
+  is intentionally restricted to small cases.
+- A repository-wide Ruff run also reports pre-existing import-order findings
+  in `01_data_loading_and_dropout.ipynb`; that notebook was not changed.
 
-Verified on Python 3.14.6 after rebasing:
+The remaining course work is to confirm assumptions and parameter choices
+with the instructor/classmate, add the required textbook or survey citations,
+and write the lab/LLM reflection in the student's own words. Clearly label
+simulated corruption as such; do not claim a detector experiment.
 
-- 32 tests pass.
-- Ruff passes on changed Python source and tests, including the MAT loader.
-- `uv sync --locked`, `uv lock --check`, and `uv build` pass.
-- The integrated UA-DETRAC runner passes end-to-end XML and MAT fixture tests
-  and produced 72 result rows on the downloaded MVI_39031 data.
-- Both target-25 overlay videos decode as 262-frame, 960x540, 25-fps videos.
-- The M0703 study used actual annotated video frames but simulated noise and
-  dropouts; it did not use detector-generated boxes.
-- A repository-wide `uv run ruff check` also lints the existing notebook and
-  reports import-order findings in `01_data_loading_and_dropout.ipynb`. The
-  changed Python files pass targeted Ruff checks; that unrelated notebook was
-  not reformatted.
-
-Remaining steps:
-
-1. Ask the classmate to confirm the model/noise settings, dropout protocol,
-   and Python 3.14 compatibility, then review the integrated branch.
-2. Add course-required textbook/survey citations and write the lab/LLM
-   reflection in the student's own words. Do not claim a detector experiment.
-3. Run `uv sync --locked`, all tests, targeted Ruff checks, and `uv build`;
-   inspect the worktree and make focused commits.
-4. Push/open a PR only after classmate review.
-
-Suggested references to check against the course bibliography:
+Background references to check against the course bibliography:
 
 - S. Särkkä and L. Svensson, *Bayesian Filtering and Smoothing*, 2nd ed.,
   Cambridge University Press, 2023 (Kalman filtering and RTS smoothing).
 - G. H. Golub and C. F. Van Loan, *Matrix Computations*, 4th ed., Johns
   Hopkins University Press, 2013 (QR, Cholesky, and numerical conditioning).
-
-Confirm the required citation style and whether the instructor expects a
-different course text. The feature branch is rebased onto fetched `origin/main`
-at `a182326`; check for any later classmate commits before pushing or submitting.
-
-### Commit/review state
-
-The initial Python environment, block solver/RTS, M0703 pilot, cleanup,
-UA-DETRAC integration, repeated UAVDT study, and scaling tool are committed in
-focused commits. The current UA-DETRAC MAT-loader support, its focused test,
-and documentation/results update are uncommitted. Keep datasets and generated
-media/results outside Git and stage only the intended source/docs.
-
-The branch is `feature/block-cholesky`, rebased onto the fetched
-`origin/main` commit `a182326`. The branch has not been pushed. Before pushing,
-ask the classmate to confirm there are no newer unpushed changes and review
-the integration.
-
-Python 3.14.6 is the configured project runtime. The test suite, targeted lint,
-lock consistency, and package build have passed after the MAT-loader change.
-Repeat the validation after any further edits before submission.
-
-This guide reflects the fetched public branch and local integration at
-`a182326`; check for any later classmate commits before pushing or submitting.
