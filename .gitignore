@@ -1,6 +1,15 @@
 .venv
 .python-version
+.DS_Store
 *\__pycache__
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+build/
+*.egg-info/
+/M0703/
+/UAV-benchmark-MOTD_v1.0/
 outputs/*
 !outputs/kf_vs_qr/
 outputs/kf_vs_qr/*
