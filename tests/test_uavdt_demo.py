@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from trajectory.run_uavdt_study import run_study
 from trajectory.uavdt_demo import (
     _summarize,
     box_iou,
@@ -66,3 +67,27 @@ def test_observed_only_baseline_has_no_dropped_frame_metrics():
     assert np.isnan(metrics["center_rmse_px_dropped"])
     assert metrics["center_rmse_px_all"] == 0.0
     assert metrics["center_rmse_px_observed"] == 0.0
+
+
+def test_multi_track_study_writes_aggregated_summary(tmp_path):
+    annotation_path = tmp_path / "M0703_gt.txt"
+    annotation_path.write_text(
+        "".join(
+            f"{frame},7,{10 + frame},20,30,40,1,-1,-1\n"
+            for frame in range(1, 9)
+        ),
+        encoding="utf-8",
+    )
+
+    runs, summary = run_study(
+        annotation_path,
+        tmp_path,
+        tmp_path / "study",
+        target_ids=[7],
+        seeds=[42],
+    )
+
+    assert len(runs) == 8
+    assert len(summary) == 8
+    assert (tmp_path / "study" / "all_runs.csv").is_file()
+    assert (tmp_path / "study" / "summary.csv").is_file()

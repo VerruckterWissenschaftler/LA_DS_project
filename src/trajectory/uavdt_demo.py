@@ -393,6 +393,7 @@ def _write_results_report(
     fps: float,
     missing_rate: float,
     mean_burst_length: float,
+    render_videos: bool,
 ) -> None:
     lines = [
         "# UAVDT M0703 single-track reconstruction",
@@ -445,7 +446,9 @@ def _write_results_report(
                 "reproducible demonstration, not a population-level accuracy or runtime study."
             ),
             "",
-            (
+            "Files: `summary.csv`, `per_frame_metrics.csv`, and `metrics.png`."
+            if not render_videos
+            else (
                 "Files: `summary.csv`, `per_frame_metrics.csv`, `metrics.png`, "
                 f"`M0703_track{target_id}_random.mp4`, and "
                 f"`M0703_track{target_id}_bursty.mp4`."
@@ -467,6 +470,7 @@ def run_demo(
     initial_velocity_std: float = 50.0,
     missing_rate: float = 0.30,
     mean_burst_length: float = 8.0,
+    render_videos: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     if fps <= 0:
         raise ValueError("fps must be positive")
@@ -654,19 +658,20 @@ def run_demo(
                 }
             )
 
-        _render_video(
-            output_dir / f"M0703_track{target_id}_{mode}.mp4",
-            image_dir,
-            frame_numbers,
-            target_id,
-            mode,
-            missing,
-            truth_xywh,
-            noisy_xywh,
-            box_outputs["Block Cholesky"],
-            fps,
-            max(differences.values()),
-        )
+        if render_videos:
+            _render_video(
+                output_dir / f"M0703_track{target_id}_{mode}.mp4",
+                image_dir,
+                frame_numbers,
+                target_id,
+                mode,
+                missing,
+                truth_xywh,
+                noisy_xywh,
+                box_outputs["Block Cholesky"],
+                fps,
+                max(differences.values()),
+            )
 
     _write_csv(output_dir / "summary.csv", summary_rows)
     _write_csv(output_dir / "per_frame_metrics.csv", frame_rows)
@@ -684,6 +689,7 @@ def run_demo(
         fps,
         missing_rate,
         mean_burst_length,
+        render_videos,
     )
     run_info = {
         "dataset": "UAVDT Benchmark-M",
@@ -729,6 +735,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--initial-velocity-std", type=float, default=50.0)
     parser.add_argument("--missing-rate", type=float, default=0.30)
     parser.add_argument("--mean-burst-length", type=float, default=8.0)
+    parser.add_argument(
+        "--no-videos",
+        action="store_true",
+        help="skip the video overlays (useful for repeated accuracy runs)",
+    )
     return parser.parse_args()
 
 
@@ -746,6 +757,7 @@ def main() -> None:
         initial_velocity_std=args.initial_velocity_std,
         missing_rate=args.missing_rate,
         mean_burst_length=args.mean_burst_length,
+        render_videos=not args.no_videos,
     )
     print(f"Generated results in {args.output.resolve()}")
     print("dropout | method | center RMSE all/dropped | width/height MAE | IoU all/dropped")
