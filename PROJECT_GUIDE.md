@@ -1,6 +1,6 @@
 # Project guide: offline trajectory reconstruction
 
-This guide explains the local implementation, the mathematical choices behind it, and how to present the contribution. The package solves one two-coordinate trajectory at a time; run it once for the box centre and once for width/height. This solver work is not yet integrated with the previously reviewed public-main UA-DETRAC/QR-versus-forward-Kalman experiment, and the final report remains follow-up work.
+This guide explains the implementation, mathematical choices, experiments, and defence points. The package solves one two-coordinate trajectory at a time; run it once for the box centre and once for width/height. The feature branch has been rebased onto `origin/main` and the UA-DETRAC runner now compares block Cholesky, dense QR, RTS, and the causal Kalman filter on identical seeded noisy/masked inputs. The UA-DETRAC dataset itself is not present locally, so its integrated runner has been tested with synthetic XML fixtures; the downloaded UAVDT M0703 annotations and frames support the multi-track real-video study described below.
 
 ## 1. Contribution scope and project status
 
@@ -11,7 +11,7 @@ The bounded contribution in this worktree is:
 3. validate the solution against dense QR and an RTS smoother using the same model and observations;
 4. document the derivation, implementation, tests, and limitations.
 
-This is distinct from the project work previously checked on the public `main`: that work compares dense batch QR with a **forward-only** Kalman filter and includes the UA-DETRAC/dropout experiment. The block solver and RTS code described here are local work and should be integrated with the classmate's latest changes after they arrive. Do not treat this guide or the local tests as evidence that the full dataset experiment, runtime study, or final report is complete.
+This extends the project work previously checked on the public `main`: that work compared dense batch QR with a **forward-only** Kalman filter and included the UA-DETRAC/dropout experiment. The rebased runner now uses the shared XML loader and dropout module while adding the block solver, dense QR reference, RTS smoother, seeded noise, and configurable local paths. The M0703 study is a separate dataset experiment and is not detector evaluation.
 
 The tests verify solver correctness and estimator equivalence on controlled inputs. A separate M0703 pilot now evaluates one annotated UAVDT track after simulated noise and dropouts. It is not detector-generated input or a broad accuracy study; its single-run timings do not demonstrate runtime scaling.
 
@@ -307,11 +307,10 @@ types; and optionally recording a custom video and running a detector. They
 also noted that UA-DETRAC should be sufficient and that `main` already has
 scripts to run it and generate synthetic missing detections.
 
-**What is already addressed locally:** `rts_smoother` is implemented and
-tested against batch QR and block Cholesky; M0703 has a reproducible
-one-track, controlled-noise/dropout pilot. The local work still needs
-integration with the classmate's current `main` scripts. No million-frame
-benchmark, conditioning study, or dtype comparison has been completed.
+**What is now addressed:** `rts_smoother` is implemented and tested against
+batch QR and block Cholesky; the UA-DETRAC runner uses the shared XML loader
+and dropout models; and four UAVDT tracks have been tested over three seeds.
+Structured scaling, conditioning, and dtype behavior have also been measured.
 
 **Technical scope notes:**
 
@@ -319,9 +318,9 @@ benchmark, conditioning study, or dtype comparison has been completed.
   experiment: with four states per frame, even one dense float64 square
   matrix would require about 128 TB, before factorization workspace. Do not
   attempt dense QR at that size. Benchmark dense QR only on small tracks;
-  benchmark the block solver and RTS on increasing sizes, and test a
-  million-frame structured case only after measuring memory at smaller
-  sizes and setting an explicit memory budget.
+  benchmark the block solver and RTS on increasing sizes before attempting
+  a million-frame structured case. This project has completed that measured
+  structured run; dense QR remains limited to small cases.
 - In this package, the observation matrix `H` is a fixed 2-by-4 position
   selector with two singular values equal to 1; its 2-norm condition number
   is 1. In shared `main`, `src/la_utils.py` uses `H` for the full stacked
@@ -350,64 +349,121 @@ benchmark, conditioning study, or dtype comparison has been completed.
   already has data/dropout scripts. M0703 is therefore an optional pilot, not
   a reason to maintain a second full dataset pipeline.
 
+### M0703 multi-track accuracy
+
+The study used tracks 1, 4, 8, and 44 with seeds 42, 43, and 44 (12
+track/seed runs per dropout mode), 30 fps, 5 px measurement noise, and a 30%
+target missing rate:
+
+| Dropout | Offline methods | Center RMSE all (px) | Center RMSE dropped (px) | Mean IoU all | Mean IoU dropped |
+|---|---|---:|---:|---:|---:|
+| Random | Block Cholesky / dense QR / RTS | 3.028 | 3.096 | 0.8791 | 0.8776 |
+| Bursty | Block Cholesky / dense QR / RTS | 2.959 | 2.981 | 0.8794 | 0.8760 |
+
+The visible noisy-detection baseline had center RMSE 7.003 px and IoU 0.7276
+for random dropout, and 7.059 px / 0.7249 for bursty dropout. Block Cholesky,
+dense QR, and RTS agree to a maximum state difference of \(2.46\times10^{-8}\)
+for random and \(1.96\times10^{-8}\) for bursty dropout. This tests
+equivalence under the chosen model, not estimator accuracy rankings. The
+annotations are ground truth with simulated corruption, not detector output.
+The results are under `~/Downloads/LA_DS_UAVDT_study/`.
+
+### Scaling and dtype/conditioning study
+
+Peak memory below is Python/NumPy allocation traced with `tracemalloc`; it
+excludes input arrays and is not process RSS. Dense QR was limited to at most
+64 frames.
+
+| Frames | Block Cholesky time / traced peak | RTS time / traced peak |
+|---:|---:|---:|
+| 100 | 5.63 ms / 0.08 MiB | 3.76 ms / 0.08 MiB |
+| 1,000 | 54.80 ms / 0.77 MiB | 36.22 ms / 0.71 MiB |
+| 10,000 | 538.78 ms / 6.48 MiB | 359.81 ms / 7.03 MiB |
+| 50,000 | 2,684.41 ms / 32.11 MiB | 1,891.90 ms / 35.10 MiB |
+| 1,000,000 | 54,265.26 ms / 640.94 MiB | 38,395.91 ms / 701.91 MiB |
+
+On the 32-frame dtype case, the whitened residual design matrix condition
+number was about \(1.95\times10^3\). Float32 dense QR was supported, with
+maximum absolute difference about \(2.55\times10^{-5}\) from float64.
+Float16 and float128 were unsupported by the installed NumPy/LAPACK backend.
+Integer QR was accepted after input quantization but had error about
+\(4.79\times10^{15}\), so integer arithmetic is not meaningful. The block
+solver explicitly promotes inputs to float64. The million-frame run confirms
+the approximately linear runtime and memory trend for both structured
+methods. Dense QR is not attempted at that size because one dense float64
+`4T × 4T` matrix alone would need about 128 TB.
+The benchmark CSVs and run notes are in
+`~/Downloads/LA_DS_solver_benchmark_million/`.
+
 ## 10. Readiness and remaining project work
 
-The local block-Cholesky contribution is implemented and locally validated:
-solver, dense QR reference, RTS smoother, focused equivalence tests,
-documentation, and one M0703 pilot are present. It is **not yet integrated**
-with the classmate's latest branch, so it is ready for review/coordination but
-not yet ready to merge into the shared project. The full assignment still
-needs:
+The implementation and experiments are substantially complete, but the
+project still needs a UA-DETRAC run with the actual dataset and the final
+course report. The integration uses the latest fetched `origin/main` loader
+and dropout code, but no UA-DETRAC annotation/image files are present in this
+local Downloads directory.
 
-1. Confirm with the classmate which current branch/files are authoritative, the dataset, frame rate, dropout protocol, and desired division of work.
-2. Integrate the estimators into the existing data/run scripts without duplicating the teammate's UA-DETRAC loader or dropout implementation. The fetched `origin/main` has `src/kf_vs_qr.py`, `src/la_utils.py`, and `src/kalman_filter.py`; `src/trajectory/` is separate, but configuration files need reconciliation.
-3. Add a bounded scaling experiment: benchmark block Cholesky and RTS over increasing trajectory lengths, record repeated timings and peak memory, and include dense QR only at feasible small sizes. Then decide whether a carefully budgeted million-frame structured test is practical.
-4. Run multiple tracks and random seeds for accuracy metrics. Treat real detector boxes as a separate optional comparison from controlled corruption of ground truth.
-5. If time permits and the assignment benefits from it, study conditioning and dtype behavior on small controlled cases; do not make COO or custom-video/detector work a prerequisite.
-6. Add the course-textbook/survey references and the requested lab/LLM reflection to the final report.
+**Implementation readiness: about 80%; submission readiness: about 65%.**
+The gap is the actual UA-DETRAC run, classmate review, course citations, and
+the lab/LLM reflection/final report.
 
-### Suggested clean commit sequence
+Verified on Python 3.14.6 after rebasing:
 
-Keep commits small and logically reviewable; do not include downloaded dataset
-files or generated videos/results in Git. The order below is a proposal, not
-an instruction to commit before the shared branch has been reviewed.
+- 31 tests pass.
+- Ruff passes on changed Python source and tests.
+- `uv sync --locked`, `uv lock --check`, and `uv build` pass.
+- The integrated UA-DETRAC runner passes an end-to-end synthetic-XML test.
+- The M0703 study used actual annotated video frames but simulated noise and
+  dropouts; it did not use detector-generated boxes.
+- A repository-wide `uv run ruff check` also lints the existing notebook and
+  reports import-order findings in `01_data_loading_and_dropout.ipynb`. The
+  changed Python files pass targeted Ruff checks; that unrelated notebook was
+  not reformatted.
 
-1. **`chore: configure Python test environment`** — `pyproject.toml` and
-   `uv.lock`, after agreeing the supported Python version with the classmate.
-   The current local change narrows the declared range from `>=3.14` to
-   `>=3.12,<3.13`, so it must not be merged silently.
-2. **`feat: add block trajectory solver and RTS reference`** — the trajectory
-   model, block normal-equation assembly, block-Cholesky solver, dense QR and
-   RTS implementations, focused solver tests, and `math.md`.
-3. **`docs: explain solver and validation`** — `PROJECT_GUIDE.md` with the
-   derivation, readiness, teammate feedback, and limitations.
-4. **Optional: `feat: add M0703 reconstruction pilot`** — `uavdt_demo.py` and
-   its tests only if the classmate confirms the shared UA-DETRAC pipeline
-   does not already cover this validation; include only dependencies that
-   the agreed demo actually needs.
-5. **`chore: ignore local datasets and caches`** — `.gitignore` additions,
-   only if local dataset folders remain under the repository root.
-6. **Integration commit** — after obtaining the classmate's current branch,
-   wire the estimator into its existing scripts and remove any duplicated
-   data/dropout work.
+Remaining steps:
 
-The local `feature/block-cholesky` branch is still at `133a2ce`, while fetched
-`origin/main` is at `a182326` (`interim 2`), six commits ahead. The updated
-remote contains the UA-DETRAC and dropout scripts described above. The
-repository's `origin` now uses HTTPS with the existing GitHub CLI credential
-helper; the local branch and worktree were not switched or merged. Before
-creating commits, obtain the classmate's current unpushed changes, reconcile
-Python/package configuration, and decide whether the M0703 demo duplicates
-shared scripts. Do not stage with `git add .`; stage each planned path
-explicitly. The current worktree is intentionally uncommitted.
+1. Run the new UA-DETRAC command on the agreed sequence and targets when those
+   files are available; keep datasets and generated outputs out of Git.
+2. Ask the classmate to confirm fps, process-noise settings, dropout protocol,
+   and Python 3.14 compatibility, then review the integrated branch.
+3. Add course-required textbook/survey citations and write the lab/LLM
+   reflection in the student's own words. Do not claim a detector experiment.
+4. Run `uv sync --locked`, all tests, targeted Ruff checks, and `uv build`;
+   inspect the worktree and make focused commits.
+5. Push/open a PR only after classmate review.
 
-**Python 3.14 check (2026-12-20):** the 23 tests and Ruff pass on Python
+Suggested references to check against the course bibliography:
+
+- S. Särkkä and L. Svensson, *Bayesian Filtering and Smoothing*, 2nd ed.,
+  Cambridge University Press, 2023 (Kalman filtering and RTS smoothing).
+- G. H. Golub and C. F. Van Loan, *Matrix Computations*, 4th ed., Johns
+  Hopkins University Press, 2013 (QR, Cholesky, and numerical conditioning).
+
+Confirm the required citation style and whether the instructor expects a
+different course text. The feature branch is rebased onto fetched `origin/main`
+at `a182326`; check for any later classmate commits before pushing or submitting.
+
+### Commit/review state
+
+The initial Python environment, block solver/RTS, M0703 pilot, cleanup, and
+guide were committed in focused commits before the rebase. The newer
+UA-DETRAC integration, repeated UAVDT study, scaling tool, and updated
+documentation are currently uncommitted changes. Keep the datasets and
+generated media/results outside Git and stage only the intended source/docs.
+
+The branch is `feature/block-cholesky`, rebased onto the fetched
+`origin/main` commit `a182326`. The branch has not been pushed. Before pushing,
+ask the classmate to confirm there are no newer unpushed changes and review
+the integration.
+
+**Earlier Python 3.14 check (historical):** the 23 tests and Ruff passed on Python
 3.14.6 in an isolated `uv` environment using the versions pinned by fetched
 `origin/main`. The 23 tests also pass in the current Python 3.12.13 project
 environment. This establishes that the current code passes those checks on
 both interpreters, but not that `uv sync`, package building, or the shared
-UA-DETRAC scripts have been validated under 3.14. The working `pyproject.toml`
-still excludes 3.14, and its environment/build configuration must be aligned
-with `origin/main` before claiming the project is fully migrated.
+UA-DETRAC scripts had been validated under 3.14 at that point. The project
+metadata has since been aligned to Python `>=3.14`; current post-integration
+build validation is still required.
 
-The guide describes the local implementation, not necessarily the classmate's newest work. Check the current branch and worktree before integrating updates; cached local Git references may not reflect the latest public `main`.
+This guide reflects the fetched public branch and local integration at
+`a182326`; check for any later classmate commits before pushing or submitting.

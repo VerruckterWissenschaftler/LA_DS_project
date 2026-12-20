@@ -1,122 +1,162 @@
-# Bounding-box trajectory reconstruction with lost frames
+# Bounding-box trajectory reconstruction with missing detections
 
-Repository: https://github.com/VerruckterWissenschaftler/LA_DS_project
+This linear-algebra project reconstructs a single object's bounding box from
+noisy detections when some frames are missing. It compares four estimates of
+the same constant-velocity model:
 
-Linear-algebra project: reconstruct the bounding box of a tracked vehicle from noisy detections
-when some frames have no detection. Two estimators are compared on the same data:
+- **Block Cholesky** solves the offline weighted least-squares normal equations
+  using their block-tridiagonal structure.
+- **Dense QR** solves the whitened batch least-squares problem and is retained
+  as a reference for small tracks.
+- **RTS smoother** runs a Kalman filter forward and a Rauch–Tung–Striebel
+  smoothing pass backward.
+- **Causal Kalman** uses only observations up to the current frame; it is
+  intentionally not expected to match the offline estimates.
 
-- **QR least squares** (batch): the whole track is stacked into one weighted least-squares problem,
-  whitened with the Cholesky factor of the noise covariance, and solved with a QR factorisation.
-- **Kalman filter** (causal): the same constant-velocity model, run frame by frame, using only past
-  measurements.
+The batch estimators should agree on identical inputs. Agreement validates
+their implementations against the stated model; it does not prove that the
+model or noise settings describe real detector errors.
 
-Data: UA-DETRAC annotations and frames (sequence `MVI_39031`). Lost frames come from a dropout model
-in `la-code` (random and bursty).
+## Model and experiment protocol
 
-## Current implementation
+Each box `[cx, cy, w, h]` is split into two independent channels: centre
+`(cx, cy)` and size `(w, h)`. Each channel has state
+`[position_1, position_2, velocity_1, velocity_2]`, a constant-velocity
+transition, continuous-white-acceleration process noise, and position-only
+measurements. The first observed frame initializes the prior once. Later
+missing detections omit only their measurement term; motion terms remain.
 
-**Model.** Each box channel has a constant-velocity state `[p1, p2, v1, v2]`:
+The annotated boxes are retained as ground truth. The experiment runner
+creates independent seeded Gaussian measurement noise and random or
+Gilbert–Elliott burst dropouts, then gives the same observations and mask to
+each estimator. This is a controlled reconstruction study, **not an
+object-detector evaluation**. See [math.md](./math.md) for the objective and
+[PROJECT_GUIDE.md](./PROJECT_GUIDE.md) for the solver derivation, defence
+notes, current results, and remaining submission checklist.
 
-- position channel: `(cx, cy)` = box centre;
-- size channel: `(w, h)` = box width and height.
+## Install
 
-Dynamics: `x_k = A(dt) x_{k-1} + w_k`, with `A(dt) = I + F·dt` (exact, because `F² = 0`) and
-process noise `Q(dt, Qc)`. Measurement: the first two state components, with variance `sigma²`.
-The prior is the first measured value, zero velocity, velocity std 50 px/s.
+The project declares Python `>=3.14` and uses `uv`:
 
-**Lost frames.** Frames with no detection, or in a dropout burst, get no measurement row. The
-dynamics rows stay, so their states are still estimated from the motion model and the
-measurements on either side.
-
-**Dropout models** (`la-code/bboxrecon/dropout.py`):
-
-- `random`: independent misses with probability 0.3.
-- `bursty`: Gilbert–Elliott bursts with missing rate 0.3 and mean burst length 8.
-
-**Settings.** `sigma = 5` px and `Qc = diag(50, 50)` for both methods.
-
-**Metrics.** Pixel error of the box centre, width and height error, and IoU between the predicted
-and recorded boxes.
-
-### Files
-
-| File | Purpose |
-|---|---|
-| `src/detrac_test.py` | DETRAC XML loader, IoU, single-object tracker and replay overlay |
-| `src/la_utils.py` | Matrix construction (`construct_H`, `construct_W`, `construct_z`), QR and Cholesky solvers, `drop_measurements` |
-| `src/kalman_filter.py` | `KalmanFilter` class: `predict`, `update`, `run` |
-| `src/kf_vs_qr.py` | Runs both methods on 10 targets × 2 dropout modes, writes videos and `results.csv` |
-| `src/plot_kf_qr_errors.py` | Per-run error plots (position, width, height) |
-| `src/summary_iou_error.py` | Average IoU and pixel error over all runs |
-| `la-code/` | Dropout models and synthetic data generator (separate project) |
-| `outputs/kf_vs_qr/` | Videos, GIFs, plots and `results.csv` |
-
-## Install (uv)
-
-This project uses [uv](https://docs.astral.sh/uv/) and requires Python 3.14 (see `.python-version`).
-
-```powershell
-# install uv once (Windows PowerShell)
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-
-# from the project folder: create .venv and install the locked dependencies
+```bash
 uv sync
+uv run pytest -q
 ```
 
-Dependencies are listed in `pyproject.toml` and pinned in `uv.lock`: numpy, scipy, opencv-python and
-matplotlib. To add a package, use `uv add <name>`. Run scripts with `uv run`, which uses the project
-environment, for example `uv run python src/kf_vs_qr.py`.
+The datasets and generated videos/results are local-only; do not add them to
+Git. Repository-root `M0703/` and `UAV-benchmark-MOTD_v1.0/` directories are
+ignored.
 
-**Data paths.** The DETRAC annotation and image paths are set at the top of `src/detrac_test.py`
-(`DETRAC_XML`, `DETRAC_IMG_DIR`). The `la-code` dropout path is set in `src/kf_vs_qr.py`
-(`_DROPOUT_PATH`). Change them if your dataset is somewhere else.
+## UA-DETRAC experiment
 
-## Run
+The runner uses the existing UA-DETRAC XML loader and `la-code` dropout
+models. Supply local paths explicitly; there are no machine-specific Windows
+paths in the command:
 
-```powershell
-cd src
-uv run python kf_vs_qr.py            # 20 runs: CSV + videos in outputs/kf_vs_qr/
-uv run python plot_kf_qr_errors.py   # per-run error plots (position, width, height)
-uv run python summary_iou_error.py   # average IoU and pixel error over all runs
-uv run python detrac_test.py         # single-target replay (needs a display)
+```bash
+uv run python src/kf_vs_qr.py \
+  --xml /path/to/DETRAC-Test-Annotations-XML/MVI_39031.xml \
+  --images /path/to/DETRAC-Images/MVI_39031 \
+  --targets 4 11 \
+  --seeds 42 43 44 \
+  --render-target 4
 ```
 
-## Examples
+The default output directory is `~/Downloads/LA_DS_DETRAC_results/`. It
+contains:
 
-Each GIF is about 4.5 s, cut from the full video of one run. Green is the recorded centre, blue
-is the Kalman estimate, and red is the QR estimate. The red `gap` label marks frames with no
-detection.
+- `per_run_results.csv`: metrics and two-channel runtime for each
+  target/seed/dropout/method;
+- `per_frame_results.csv`: per-frame center/size errors and IoU;
+- `summary.csv`: means and standard deviations across runs;
+- `EXPERIMENT_NOTES.md`: protocol caveats;
+- one overlay video per dropout mode for the selected target and first seed.
+Dense QR is skipped for tracks longer than 1,000 frames by default; adjust
+this safety limit with `--dense-qr-max-frames` if the reference solve is
+feasible for your machine and track length.
 
-| Target 1, bursty | Target 8, bursty | Target 4, random |
-|---|---|---|
-| ![target 1 bursty](outputs/kf_vs_qr/gifs/t1_bursty.gif) | ![target 8 bursty](outputs/kf_vs_qr/gifs/t8_bursty.gif) | ![target 4 random](outputs/kf_vs_qr/gifs/t4_random.gif) |
+Plot a run's per-frame errors and the aggregate comparison:
 
-Full videos: `outputs/kf_vs_qr/kf_vs_qr_t{ID}_{mode}.mp4` (20 files).
+```bash
+uv run python src/plot_kf_qr_errors.py \
+  --input ~/Downloads/LA_DS_DETRAC_results/per_frame_results.csv \
+  --target 4 --mode bursty --seed 42
+uv run python src/summary_iou_error.py \
+  --input ~/Downloads/LA_DS_DETRAC_results/per_run_results.csv
+```
 
-## Results
+The single-object interactive replay is also configurable:
 
-Over all 20 runs (10 targets × 2 dropout modes), the QR estimate is more accurate than the Kalman
-filter on average:
+```bash
+uv run python src/detrac_test.py \
+  --xml /path/to/MVI_39031.xml \
+  --images /path/to/MVI_39031 \
+  --target 4 --gap-length 120
+```
 
-| Method | Mean pixel error (px) | Median pixel error (px) | Mean IoU | Median IoU |
-|---|---|---|---|---|
-| QR least squares | 1.54 | 0.94 | 0.88 | 0.89 |
-| Kalman filter | 3.18 | 1.23 | 0.83 | 0.87 |
+## UAVDT M0703 annotated-video study
 
-![average IoU and pixel error](outputs/kf_vs_qr/plots/average_iou_pixel_error.png)
+M0703 is UAVDT-Benchmark-M, not UA-DETRAC. The current local dataset layout
+is expected at:
 
-The plot averages the per-frame pixel error and IoU over all runs, aligned by frame offset from the
-start of each track. The band is ±1 standard deviation across runs.
+```text
+~/Downloads/UAV-benchmark-M/M0703/
+~/Downloads/UAV-benchmark-MOTD_v1.0/GT/M0703_gt.txt
+```
 
-Per-run results are in `outputs/kf_vs_qr/results.csv`. Summary tables for position, width and height
-are in `LA/interim/interim_2.tex`, outside this project folder.
+Run the one-track demonstration and generate two overlay videos:
 
-## Limitations
+```bash
+uv run python -m trajectory.uavdt_demo
+```
 
-- The Kalman filter is causal, so it has no information after a burst. Its errors grow across long
-  bursts. QR uses both sides of a gap and is more accurate on lost frames.
-- The motion model is constant velocity. Vehicles that change speed or direction inside a gap are
-  not followed well by either method.
-- Errors are large in the first few frames for both methods, before velocity is learned from data.
-- The runtime comparison is for this data size only. The dense QR solve takes about 1 s per track,
-  against about 15 ms for the filter.
+The default is track 44, seed 42, 30 fps, 5 px measurement noise, and 30%
+random/bursty dropouts. The generated `~/Downloads/LA_DS_M0703_results/`
+contains `M0703_track44_random.mp4`, `M0703_track44_bursty.mp4`, metrics,
+per-frame results, and run settings.
+
+For repeated accuracy results over multiple fully annotated tracks and seeds,
+run:
+
+```bash
+uv run python -m trajectory.run_uavdt_study \
+  --target-ids 1 4 8 44 \
+  --seeds 42 43 44 \
+  --output ~/Downloads/LA_DS_UAVDT_study
+```
+
+To render a video pair for one selected run, add
+`--render-target 44 --render-seed 42`. This optional study also uses annotated
+ground truth with simulated noise/dropouts; it does not run YOLO or measure
+detector-generated boxes.
+
+## Scaling and numerical behavior
+
+Benchmark the structured methods over increasing track lengths; dense QR is
+limited to small reference cases:
+
+```bash
+uv run python -m trajectory.scaling_benchmark \
+  --lengths 100 1000 10000 50000 \
+  --dense-max-frames 64 \
+  --output ~/Downloads/LA_DS_solver_benchmark
+```
+
+The output contains timing, traced peak-allocation estimates, whitened-design
+conditioning, and NumPy/LAPACK dtype support. Dense QR at one million frames
+is not attempted: a single dense float64 `4T × 4T` matrix would require about
+128 TB. A million-frame run of the structured methods completed locally; see
+[PROJECT_GUIDE.md](./PROJECT_GUIDE.md) for measured runtime and traced memory.
+The block solver currently promotes inputs to float64; integer inputs are not
+a meaningful numerical precision.
+
+## Current limitations
+
+- The constant-velocity model cannot fully represent turning or sudden
+  acceleration, and estimated widths/heights are not constrained positive.
+- Synthetic Gaussian noise/dropouts applied to annotations are not real
+  detector output. A detector-based evaluation would be a separate experiment.
+- Video frame rate must match the selected dataset; M0703 currently uses an
+  explicit 30 fps assumption.
+- UA-DETRAC paths and data are user-local. Configure them with the runner
+  arguments; do not commit dataset files or generated results.
